@@ -18,6 +18,11 @@ def test_health_check():
     assert res.status_code == 200
     assert res.json()["status"] == "healthy"
 
+def test_root_health_check():
+    res = client.get("/health")
+    assert res.status_code == 200
+    assert res.json()["status"] == "healthy"
+
 def test_registration_and_email_verification_flow():
     suffix = uuid.uuid4().hex[:6]
     email = f"student_{suffix}@savemyit.com"

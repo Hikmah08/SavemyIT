@@ -39,3 +39,13 @@ def root():
         "docs_url": "/docs",
         "health": f"{settings.API_V1_STR}/health"
     }
+
+@app.get("/health", tags=["Health"])
+def health_check():
+    """Root-level unauthenticated health check endpoint for cloud platforms & load balancers."""
+    return {
+        "status": "healthy",
+        "service": settings.PROJECT_NAME,
+        "version": settings.VERSION,
+        "environment": settings.ENVIRONMENT
+    }

@@ -9,5 +9,5 @@ def get_health():
         "status": "healthy",
         "service": settings.PROJECT_NAME,
         "version": settings.VERSION,
-        "environment": "development"
+        "environment": settings.ENVIRONMENT
     }
