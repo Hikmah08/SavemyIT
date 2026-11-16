@@ -1,0 +1,188 @@
+import json
+from datetime import datetime, timezone
+from sqlalchemy import (
+    create_engine, Column, String, Integer, Boolean, Text, DateTime, ForeignKey
+)
+from sqlalchemy.orm import declarative_base, relationship, sessionmaker
+from app.core.config import settings
+
+Base = declarative_base()
+
+class DBUser(Base):
+    __tablename__ = "users"
+    
+    id = Column(String, primary_key=True, index=True)
+    email = Column(String, unique=True, index=True, nullable=False)
+    username = Column(String, unique=True, index=True, nullable=True)
+    hashed_password = Column(String, nullable=False)
+    full_name = Column(String, nullable=False)
+    display_name = Column(String, nullable=True)
+    is_active = Column(Boolean, default=True)
+    is_verified = Column(Boolean, default=False)
+    verification_token = Column(String, nullable=True, index=True)
+    verification_token_expires = Column(DateTime, nullable=True)
+    password_reset_token = Column(String, nullable=True, index=True)
+    password_reset_expires = Column(DateTime, nullable=True)
+    avatar_url = Column(String, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    # Relationships
+    profile = relationship("DBProfile", back_populates="user", uselist=False, cascade="all, delete-orphan")
+    applications = relationship("DBApplication", back_populates="user", cascade="all, delete-orphan")
+    documents = relationship("DBDocument", back_populates="user", cascade="all, delete-orphan")
+
+class DBProfile(Base):
+    __tablename__ = "profiles"
+    
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, ForeignKey("users.id"), unique=True, nullable=False)
+    headline = Column(String, nullable=True)
+    phone = Column(String, nullable=True)
+    country = Column(String, nullable=True)
+    region = Column(String, nullable=True)
+    city = Column(String, nullable=True)
+    bio = Column(Text, nullable=True)
+    
+    # Serialized JSON fields for structured details
+    education_data = Column(Text, default="[]")
+    skills_data = Column(Text, default="[]")
+    skill_records_data = Column(Text, default="[]")
+    experience_data = Column(Text, default="[]")
+    projects_data = Column(Text, default="[]")
+    certifications_data = Column(Text, default="[]")
+    achievements_data = Column(Text, default="[]")
+    links_data = Column(Text, default="[]")
+    social_profiles_data = Column(Text, default="[]")
+    reusable_vault_data = Column(Text, default="{}")
+    preferences_data = Column(Text, default="{}")
+    onboarding_completed = Column(Boolean, default=False)
+    onboarding_step = Column(Integer, default=1)
+    
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    user = relationship("DBUser", back_populates="profile")
+
+class DBDocument(Base):
+    __tablename__ = "documents"
+    
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
+    filename = Column(String, nullable=False)
+    original_filename = Column(String, nullable=False)
+    file_type = Column(String, nullable=False)
+    file_size = Column(Integer, nullable=False)
+    document_type = Column(String, default="cv")
+    extracted_text = Column(Text, nullable=True)
+    provenance = Column(String, default="user_upload")
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    user = relationship("DBUser", back_populates="documents")
+
+class DBOpportunity(Base):
+    __tablename__ = "opportunities"
+    
+    id = Column(String, primary_key=True, index=True)
+    title = Column(String, nullable=False)
+    organization = Column(String, nullable=False)
+    department = Column(String, nullable=True)
+    location = Column(String, nullable=False)
+    is_remote = Column(Boolean, default=False)
+    industry = Column(String, nullable=False)
+    employment_type = Column(String, default="Internship")
+    duration = Column(String, nullable=True)
+    compensation = Column(String, nullable=True)
+    deadline = Column(String, nullable=False)
+    url = Column(String, nullable=False)
+    description = Column(Text, nullable=False)
+    requirements_data = Column(Text, default="[]")
+    preferred_skills_data = Column(Text, default="[]")
+    source = Column(String, default="Curated Sample")
+    status = Column(String, default="active")
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+class DBApplication(Base):
+    __tablename__ = "applications"
+    
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
+    opportunity_id = Column(String, ForeignKey("opportunities.id"), nullable=False)
+    opportunity_title = Column(String, nullable=False)
+    organization = Column(String, nullable=False)
+    status = Column(String, default="Preparing")
+    
+    cover_letter = Column(Text, default="")
+    cv_version = Column(String, default="Standard CV v1")
+    cv_recommendations_data = Column(Text, default="[]")
+    answers_data = Column(Text, default="[]")
+    attached_document_ids_data = Column(Text, default="[]")
+    checklist_data = Column(Text, default="{}")
+    notes = Column(Text, default="")
+    deadline = Column(String, default="")
+    
+    submission_date = Column(String, nullable=True)
+    interview_date = Column(String, nullable=True)
+    version = Column(Integer, default=1)
+    content_hash = Column(String, nullable=True)
+    is_approved = Column(Boolean, default=False)
+    approved_hash = Column(String, nullable=True)
+    approved_at = Column(DateTime, nullable=True)
+    
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    user = relationship("DBUser", back_populates="applications")
+
+class DBApprovalRecord(Base):
+    __tablename__ = "approval_records"
+    
+    id = Column(String, primary_key=True, index=True)
+    application_id = Column(String, ForeignKey("applications.id"), nullable=False, index=True)
+    user_id = Column(String, nullable=False)
+    application_version = Column(Integer, nullable=False)
+    content_hash = Column(String, nullable=False)
+    user_confirmed = Column(Boolean, default=True)
+    approved_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    approver_ip = Column(String, default="127.0.0.1")
+
+# SQLite Engine
+engine = create_engine(
+    settings.SQLITE_URL,
+    connect_args={"check_same_thread": False} if "sqlite" in settings.SQLITE_URL else {}
+)
+
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+def init_db():
+    Base.metadata.create_all(bind=engine)
+    # Safe SQLite column migration for new user fields if table already existed
+    with engine.connect() as conn:
+        try:
+            conn.execute(Base.metadata.tables["users"].select().limit(1))
+            # Test if new columns exist, otherwise ALTER TABLE
+            for col_sql in [
+                "ALTER TABLE users ADD COLUMN username VARCHAR",
+                "ALTER TABLE users ADD COLUMN display_name VARCHAR",
+                "ALTER TABLE users ADD COLUMN verification_token VARCHAR",
+                "ALTER TABLE users ADD COLUMN verification_token_expires DATETIME",
+                "ALTER TABLE users ADD COLUMN password_reset_token VARCHAR",
+                "ALTER TABLE users ADD COLUMN password_reset_expires DATETIME",
+                "ALTER TABLE users ADD COLUMN avatar_url VARCHAR",
+                "ALTER TABLE profiles ADD COLUMN reusable_vault_data TEXT DEFAULT '{}'",
+                "ALTER TABLE profiles ADD COLUMN skill_records_data TEXT DEFAULT '[]'",
+                "ALTER TABLE profiles ADD COLUMN social_profiles_data TEXT DEFAULT '[]'",
+                "ALTER TABLE applications ADD COLUMN attached_document_ids_data TEXT DEFAULT '[]'",
+                "ALTER TABLE applications ADD COLUMN checklist_data TEXT DEFAULT '{}'"
+            ]:
+                try:
+                    conn.exec_driver_sql(col_sql)
+                except Exception:
+                    pass  # column already exists
+        except Exception:
+            pass
