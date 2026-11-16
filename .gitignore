@@ -1,0 +1,94 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Testing
+coverage/
+.nyc_output/
+
+# Next.js build output
+.next/
+out/
+build/
+dist/
+
+# Python virtual environment
+.venv/
+venv/
+ENV/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Python testing & linting
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Environment variables & secrets
+.env
+.env*.local
+!.env.example
+*.pem
+
+# IDE & OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# SQLite database files — contain real user data, never commit
+*.db
+*.sqlite
+*.sqlite3
+
+# Backend data directory — contains DB, uploads, dev email logs, JSON snapshots
+backend/app/data/uploads/
+backend/app/data/*.db
+backend/app/data/*.json
+backend/app/data/*.sqlite
+
+# Private user-uploaded documents (CVs, transcripts, identity docs)
+*.pdf
+*.docx
+*.doc
+uploads/
+
+# Dev email outbox / notification logs
+dev_email_outbox.json
+*_outbox.json
+
+# Backup files
+*.bak
+*.orig
+*.backup
+
+# Alembic migration versions if auto-generated
+# alembic/versions/
+
+# Local secrets and runtime config (never commit)
+backend/.env
+backend/.env.*
+!backend/.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+frontend/.env.local
