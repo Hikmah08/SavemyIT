@@ -144,11 +144,19 @@ class DBApprovalRecord(Base):
     approved_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     approver_ip = Column(String, default="127.0.0.1")
 
-# SQLite Engine
-engine = create_engine(
-    settings.SQLITE_URL,
-    connect_args={"check_same_thread": False} if "sqlite" in settings.SQLITE_URL else {}
-)
+# Database Engine (Supports SQLite locally and PostgreSQL in production)
+def get_engine_args():
+    url = settings.db_url
+    if "sqlite" in url:
+        return {"connect_args": {"check_same_thread": False}}
+    # PostgreSQL pool settings
+    return {
+        "pool_pre_ping": True,
+        "pool_size": 10,
+        "max_overflow": 20
+    }
+
+engine = create_engine(settings.db_url, **get_engine_args())
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
