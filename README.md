@@ -77,4 +77,5 @@ npx next build
 * **Production Email:** Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_FROM_EMAIL`. Authenticated SMTP is required for registration verification and password resets.
 * **Production Documents:** Configure the private S3-compatible `S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY`; document uploads fail closed when production storage is unavailable.
 * **Production Database and Web:** Set `ENVIRONMENT=production`, `DATABASE_URL`, `SECRET_KEY`, `FRONTEND_URL`, and `CORS_ORIGINS` (a JSON array containing the HTTPS frontend origin). The frontend reads the public backend origin from `NEXT_PUBLIC_API_URL`.
+* **Vercel Git Deployments:** Use a commit author email associated with your GitHub account (including its GitHub-provided noreply address) so Vercel can authorize automatic deployments.
 * **Live Opportunity Feeds:** Live queries are dispatched asynchronously to public endpoints. If network is disconnected, the system seamlessly falls back to curated opportunities without failing.
