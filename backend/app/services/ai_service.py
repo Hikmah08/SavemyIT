@@ -1,32 +1,21 @@
-import os
-import json
-import logging
 from typing import Any
-from app.core.config import settings
-
-logger = logging.getLogger("savemyit.ai_service")
 
 class AIService:
     """
-    Configurable AI Provider Abstraction for CV building, tailoring, and application intelligence.
-    Uses OPENAI_API_KEY or GEMINI_API_KEY when configured.
+    Deterministic local generation for CV building, tailoring, and application intelligence.
     Enforces strict truthfulness invariants:
     - NEVER fabricates experience, employment history, degrees, GPA, or skills.
     - Operates exclusively on verified user profile facts and uploaded evidence.
-    - If no key is configured or offline, falls back gracefully to a deterministic rules engine.
+    - Does not call an external AI provider.
     """
 
     @staticmethod
     def is_ai_configured() -> bool:
-        return bool(os.getenv("OPENAI_API_KEY") or os.getenv("GEMINI_API_KEY") or settings.OPENAI_API_KEY)
+        return False
 
     @staticmethod
     def get_provider_name() -> str:
-        if os.getenv("GEMINI_API_KEY"):
-            return "Google Gemini API (Configured)"
-        elif os.getenv("OPENAI_API_KEY") or settings.OPENAI_API_KEY:
-            return "OpenAI API (Configured)"
-        return "Deterministic Rules Engine (Local Fallback)"
+        return "Deterministic Rules Engine (No external AI provider integration)"
 
     @staticmethod
     def generate_professional_summary(profile: dict[str, Any], tone: str = "balanced") -> dict[str, Any]:

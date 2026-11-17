@@ -56,7 +56,6 @@ import {
   uploadDocument,
   fetchUserDocuments,
   updateAccountSettings,
-  getAuthToken,
   fetchSkills,
   addSkill,
   updateSkill,
@@ -191,20 +190,31 @@ export default function SavemyITApp() {
       document.documentElement.classList.toggle("dark", savedTheme === "dark");
     }
 
-    fetchLocationTree().then(setLocationTree).catch(() => {});
-    const token = getAuthToken();
-    if (token) {
-      fetchCurrentUser()
-        .then((u) => {
-          setUser(u);
-          setSettingsDisplayName(u.display_name || u.full_name);
-          setSettingsUsername(u.username || "");
-          loadUserData();
-        })
-        .catch(() => {
-          setUser(null);
-        });
+    const authParams = new URLSearchParams(window.location.search);
+    const verificationToken = authParams.get("verify-email");
+    const resetToken = authParams.get("reset-password");
+    if (verificationToken) {
+      setAuthView("verify");
+      setVerifyTokenInput(verificationToken);
+      setDevVerifyLink(null);
+      window.history.replaceState(null, "", "/");
+    } else if (resetToken) {
+      setAuthView("reset");
+      setResetTokenInput(resetToken);
+      window.history.replaceState(null, "", "/");
     }
+
+    fetchLocationTree().then(setLocationTree).catch(() => {});
+    fetchCurrentUser()
+      .then((u) => {
+        setUser(u);
+        setSettingsDisplayName(u.display_name || u.full_name);
+        setSettingsUsername(u.username || "");
+        loadUserData();
+      })
+      .catch(() => {
+        setUser(null);
+      });
   }, []);
 
   const toggleTheme = () => {
@@ -304,10 +314,12 @@ export default function SavemyITApp() {
         display_name: authDisplayName || authFullName,
         username: authUsername || undefined
       });
-      setDevVerifyLink(reg.dev_verification_link);
-      setVerifyTokenInput(reg.dev_token);
+      setDevVerifyLink(reg.dev_verification_link || null);
+      setVerifyTokenInput(reg.dev_token || "");
       setAuthView("verify");
-      showToast("Account created! Verify your email to activate.");
+      showToast(reg.dev_token
+        ? "Account created! Verify your email to activate."
+        : "Account created. Check your email for the verification link.");
     } catch (err: any) {
       showToast(err.message, "error");
     }
@@ -329,9 +341,13 @@ export default function SavemyITApp() {
     e.preventDefault();
     try {
       const res = await requestPasswordReset(authEmail);
-      setResetTokenInput(res.dev_token);
-      setAuthView("reset");
-      showToast("Reset instructions generated! Enter new password.");
+      if (res.dev_token) {
+        setResetTokenInput(res.dev_token);
+        setAuthView("reset");
+      } else {
+        setAuthView("login");
+      }
+      showToast("If the account exists, password reset instructions have been sent.");
     } catch (err: any) {
       showToast(err.message, "error");
     }
@@ -962,14 +978,20 @@ export default function SavemyITApp() {
           {authView === "verify" && (
             <div className="space-y-4">
               <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2 text-xs text-emerald-900">
-                <p className="font-bold">Confirmation Email Dispatched (Dev Preview):</p>
-                <p className="text-gray-600">Activate and sign into your workspace directly:</p>
-                {devVerifyLink && (
+                <p className="font-bold">
+                  {devVerifyLink ? "Confirmation Email Dispatched (Dev Preview):" : "Check your email"}
+                </p>
+                <p className="text-gray-600">
+                  {devVerifyLink
+                    ? "Activate and sign into your workspace directly:"
+                    : "Open the verification link sent to your email to activate your account."}
+                </p>
+                {verifyTokenInput && (
                   <button
                     onClick={() => handleVerifyEmail(verifyTokenInput)}
                     className="w-full bg-[#159B78] hover:bg-[#138768] text-white py-2 rounded-lg font-semibold transition"
                   >
-                    Activate & Open Dashboard →
+                    Verify Email & Open Dashboard →
                   </button>
                 )}
               </div>
@@ -995,7 +1017,7 @@ export default function SavemyITApp() {
                 type="submit"
                 className="w-full bg-[#159B78] hover:bg-[#138768] text-white py-2.5 rounded-lg text-sm font-semibold transition"
               >
-                Send Password Reset Token
+                Send Password Reset Email
               </button>
               <button
                 type="button"

@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timezone
 from sqlalchemy import (
-    create_engine, Column, String, Integer, Boolean, Text, DateTime, ForeignKey
+    create_engine, Column, String, Integer, Boolean, Text, DateTime, ForeignKey, inspect
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from app.core.config import settings
@@ -169,28 +169,38 @@ def get_db():
 
 def init_db():
     Base.metadata.create_all(bind=engine)
-    # Safe SQLite column migration for new user fields if table already existed
-    with engine.connect() as conn:
-        try:
-            conn.execute(Base.metadata.tables["users"].select().limit(1))
-            # Test if new columns exist, otherwise ALTER TABLE
-            for col_sql in [
-                "ALTER TABLE users ADD COLUMN username VARCHAR",
-                "ALTER TABLE users ADD COLUMN display_name VARCHAR",
-                "ALTER TABLE users ADD COLUMN verification_token VARCHAR",
-                "ALTER TABLE users ADD COLUMN verification_token_expires DATETIME",
-                "ALTER TABLE users ADD COLUMN password_reset_token VARCHAR",
-                "ALTER TABLE users ADD COLUMN password_reset_expires DATETIME",
-                "ALTER TABLE users ADD COLUMN avatar_url VARCHAR",
-                "ALTER TABLE profiles ADD COLUMN reusable_vault_data TEXT DEFAULT '{}'",
-                "ALTER TABLE profiles ADD COLUMN skill_records_data TEXT DEFAULT '[]'",
-                "ALTER TABLE profiles ADD COLUMN social_profiles_data TEXT DEFAULT '[]'",
-                "ALTER TABLE applications ADD COLUMN attached_document_ids_data TEXT DEFAULT '[]'",
-                "ALTER TABLE applications ADD COLUMN checklist_data TEXT DEFAULT '{}'"
-            ]:
-                try:
-                    conn.exec_driver_sql(col_sql)
-                except Exception:
-                    pass  # column already exists
-        except Exception:
-            pass
+    migrations = {
+        "users": {
+            "username": "VARCHAR",
+            "display_name": "VARCHAR",
+            "verification_token": "VARCHAR",
+            "verification_token_expires": "TIMESTAMP",
+            "password_reset_token": "VARCHAR",
+            "password_reset_expires": "TIMESTAMP",
+            "avatar_url": "VARCHAR",
+        },
+        "profiles": {
+            "reusable_vault_data": "TEXT DEFAULT '{}'",
+            "skill_records_data": "TEXT DEFAULT '[]'",
+            "social_profiles_data": "TEXT DEFAULT '[]'",
+        },
+        "applications": {
+            "attached_document_ids_data": "TEXT DEFAULT '[]'",
+            "checklist_data": "TEXT DEFAULT '{}'",
+        },
+    }
+
+    with engine.begin() as conn:
+        inspector = inspect(conn)
+        existing_tables = set(inspector.get_table_names())
+        for table_name, columns in migrations.items():
+            if table_name not in existing_tables:
+                continue
+            existing_columns = {
+                column["name"] for column in inspector.get_columns(table_name)
+            }
+            for column_name, definition in columns.items():
+                if column_name not in existing_columns:
+                    conn.exec_driver_sql(
+                        f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}"
+                    )

@@ -27,7 +27,16 @@ def get_current_user(
     # 2. Try HttpOnly Cookie
     actual_token = token
     if not actual_token:
-        actual_token = request.cookies.get("savemyit_session")
+        cookie_token = request.cookies.get("savemyit_session")
+        if cookie_token and (
+            request.method not in {"GET", "HEAD", "OPTIONS"}
+            and request.headers.get("origin") not in settings.CORS_ORIGINS
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-origin session request rejected.",
+            )
+        actual_token = cookie_token
 
     if not actual_token:
         raise HTTPException(

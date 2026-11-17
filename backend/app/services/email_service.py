@@ -1,81 +1,124 @@
-import os
 import json
 import logging
-from typing import Optional
+import os
+import smtplib
+import ssl
 from datetime import datetime, timezone
+from email.message import EmailMessage
+from urllib.parse import urlencode
+
 from app.core.config import settings
 
 logger = logging.getLogger("savemyit.email")
 
+
+class EmailNotConfigured(RuntimeError):
+    pass
+
+
+class EmailDeliveryError(RuntimeError):
+    pass
+
+
 class EmailService:
     @staticmethod
-    def send_verification_email(to_email: str, token: str, full_name: str) -> dict:
-        """
-        Generates verification link. In local development, saves to a dev email box
-        file so the user/developer can review and verify immediately without real SMTP.
-        In production, sends via configured SMTP or transactional email provider.
-        """
-        verify_url = f"http://localhost:3000/verify-email?token={token}"
-        email_record = {
-            "type": "email_verification",
-            "to": to_email,
-            "recipient_name": full_name,
-            "subject": "Verify your SavemyIT Account",
-            "token": token,
-            "verify_url": verify_url,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "status": "captured_locally_dev"
-        }
-        
-        # Save to dev outbox file
+    def is_configured() -> bool:
+        return bool(
+            settings.SMTP_HOST
+            and settings.SMTP_FROM_EMAIL
+            and settings.SMTP_USERNAME
+            and settings.SMTP_PASSWORD
+        )
+
+    @staticmethod
+    def _send(to_email: str, subject: str, body: str) -> None:
+        if not EmailService.is_configured():
+            raise EmailNotConfigured("Production email delivery is not configured.")
+
+        message = EmailMessage()
+        message["From"] = f"{settings.SMTP_FROM_NAME} <{settings.SMTP_FROM_EMAIL}>"
+        message["To"] = to_email
+        message["Subject"] = subject
+        message.set_content(body)
+
+        try:
+            if settings.SMTP_PORT == 465:
+                with smtplib.SMTP_SSL(
+                    settings.SMTP_HOST,
+                    settings.SMTP_PORT,
+                    timeout=20,
+                    context=ssl.create_default_context(),
+                ) as server:
+                    if settings.SMTP_USERNAME:
+                        server.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
+                    server.send_message(message)
+            else:
+                with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=20) as server:
+                    server.starttls(context=ssl.create_default_context())
+                    if settings.SMTP_USERNAME:
+                        server.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
+                    server.send_message(message)
+        except (OSError, smtplib.SMTPException) as exc:
+            raise EmailDeliveryError("The configured email provider could not deliver the message.") from exc
+
+    @staticmethod
+    def _dev_capture(record: dict) -> None:
         outbox_file = os.path.join(settings.DATA_DIR, "dev_email_outbox.json")
         try:
             records = []
             if os.path.exists(outbox_file):
-                with open(outbox_file, "r", encoding="utf-8") as f:
-                    records = json.load(f)
-            records.append(email_record)
-            with open(outbox_file, "w", encoding="utf-8") as f:
-                json.dump(records, f, indent=2)
-        except Exception as e:
-            logger.warning(f"Failed to record dev outbox email: {e}")
-            
-        logger.info(f"[DEV EMAIL CAPTURED] Verification link for {to_email}: {verify_url}")
+                with open(outbox_file, "r", encoding="utf-8") as file:
+                    records = json.load(file)
+            records.append(record)
+            with open(outbox_file, "w", encoding="utf-8") as file:
+                json.dump(records, file, indent=2)
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("Failed to record development email: %s", type(exc).__name__)
+
+    @staticmethod
+    def _dispatch(to_email: str, subject: str, body: str, record: dict) -> dict:
+        if settings.is_production:
+            EmailService._send(to_email, subject, body)
+            return {"success": True, "message": "Email dispatched."}
+
+        EmailService._dev_capture(record)
+        logger.info("Development email captured for %s", to_email)
         return {
             "success": True,
-            "message": "Verification email dispatched.",
-            "dev_verify_url": verify_url,
-            "token": token
+            "message": "Email captured in the local development outbox.",
+            "dev_url": record["url"],
+            "token": record["token"],
         }
 
     @staticmethod
+    def send_verification_email(to_email: str, token: str, full_name: str) -> dict:
+        verify_url = f"{settings.FRONTEND_URL.rstrip('/')}?{urlencode({'verify-email': token})}"
+        subject = "Verify your SavemyIT Account"
+        body = f"Hello {full_name},\n\nVerify your SavemyIT account using this link:\n{verify_url}\n"
+        record = {
+            "type": "email_verification",
+            "to": to_email,
+            "recipient_name": full_name,
+            "subject": subject,
+            "token": token,
+            "url": verify_url,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "status": "captured_locally_dev",
+        }
+        return EmailService._dispatch(to_email, subject, body, record)
+
+    @staticmethod
     def send_password_reset_email(to_email: str, token: str) -> dict:
-        reset_url = f"http://localhost:3000/reset-password?token={token}"
-        email_record = {
+        reset_url = f"{settings.FRONTEND_URL.rstrip('/')}?{urlencode({'reset-password': token})}"
+        subject = "Reset your SavemyIT Password"
+        body = f"Reset your SavemyIT password using this link:\n{reset_url}\n"
+        record = {
             "type": "password_reset",
             "to": to_email,
-            "subject": "Reset your SavemyIT Password",
+            "subject": subject,
             "token": token,
-            "reset_url": reset_url,
+            "url": reset_url,
             "created_at": datetime.now(timezone.utc).isoformat(),
-            "status": "captured_locally_dev"
+            "status": "captured_locally_dev",
         }
-        outbox_file = os.path.join(settings.DATA_DIR, "dev_email_outbox.json")
-        try:
-            records = []
-            if os.path.exists(outbox_file):
-                with open(outbox_file, "r", encoding="utf-8") as f:
-                    records = json.load(f)
-            records.append(email_record)
-            with open(outbox_file, "w", encoding="utf-8") as f:
-                json.dump(records, f, indent=2)
-        except Exception as e:
-            logger.warning(f"Failed to record dev reset email: {e}")
-            
-        logger.info(f"[DEV EMAIL CAPTURED] Reset link for {to_email}: {reset_url}")
-        return {
-            "success": True,
-            "message": "If this email is registered, a password reset link has been dispatched.",
-            "dev_reset_url": reset_url,
-            "token": token
-        }
+        return EmailService._dispatch(to_email, subject, body, record)

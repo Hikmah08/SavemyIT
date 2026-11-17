@@ -1,5 +1,5 @@
 import os
-import re
+from urllib.parse import urlsplit
 from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     SMTP_FROM_EMAIL: str = "noreply@savemyit.app"
     SMTP_FROM_NAME: str = "SavemyIT"
 
+    # Private S3-compatible document storage (for example, Cloudflare R2)
+    S3_ENDPOINT_URL: str | None = None
+    S3_BUCKET: str | None = None
+    S3_ACCESS_KEY_ID: str | None = None
+    S3_SECRET_ACCESS_KEY: str | None = None
+    S3_REGION: str = "auto"
+
     @property
     def is_production(self) -> bool:
         return self.ENVIRONMENT.lower() in ("production", "prod")
@@ -55,6 +62,12 @@ class Settings(BaseSettings):
         """
         if self.DATABASE_URL:
             raw_url = self.DATABASE_URL.strip()
+            if self.is_production and not raw_url.startswith(
+                ("postgres://", "postgresql://", "postgresql+psycopg2://")
+            ):
+                raise ValueError(
+                    "CRITICAL STARTUP ERROR: DATABASE_URL must use PostgreSQL in production."
+                )
             # Standardize postgres:// and postgresql:// to use psycopg2 driver
             if raw_url.startswith("postgres://"):
                 raw_url = raw_url.replace("postgres://", "postgresql+psycopg2://", 1)
@@ -70,12 +83,41 @@ class Settings(BaseSettings):
 
         return self.SQLITE_URL
 
+    def validate_production_settings(self) -> None:
+        if not self.is_production:
+            return
+        if self.SECRET_KEY == "savemyit-local-dev-secret-key-replace-in-production-123456789":
+            raise ValueError("CRITICAL STARTUP ERROR: SECRET_KEY must be replaced in production.")
+        if self.SECRET_KEY.startswith("REPLACE_WITH_"):
+            raise ValueError("CRITICAL STARTUP ERROR: SECRET_KEY must be a real secret in production.")
+        if len(self.SECRET_KEY) < 32:
+            raise ValueError("CRITICAL STARTUP ERROR: SECRET_KEY must be at least 32 characters in production.")
+        frontend = urlsplit(self.FRONTEND_URL)
+        if frontend.scheme != "https" or not frontend.netloc or frontend.path not in ("", "/"):
+            raise ValueError("CRITICAL STARTUP ERROR: FRONTEND_URL must be an HTTPS origin in production.")
+        if not self.CORS_ORIGINS or self.FRONTEND_URL.rstrip("/") not in {
+            origin.rstrip("/") for origin in self.CORS_ORIGINS
+        }:
+            raise ValueError("CRITICAL STARTUP ERROR: CORS_ORIGINS must include FRONTEND_URL in production.")
+        if any(
+            urlsplit(origin).scheme != "https"
+            or not urlsplit(origin).netloc
+            or urlsplit(origin).path not in ("", "/")
+            or urlsplit(origin).query
+            or urlsplit(origin).fragment
+            for origin in self.CORS_ORIGINS
+        ):
+            raise ValueError("CRITICAL STARTUP ERROR: CORS_ORIGINS must contain only HTTPS origins in production.")
+        self.db_url
+
     class Config:
         env_file = ".env"
         extra = "ignore"
 
 settings = Settings()
 
-# Ensure local directories exist
-os.makedirs(settings.DATA_DIR, exist_ok=True)
-os.makedirs(settings.UPLOADS_DIR, exist_ok=True)
+settings.validate_production_settings()
+
+if not settings.is_production:
+    os.makedirs(settings.DATA_DIR, exist_ok=True)
+    os.makedirs(settings.UPLOADS_DIR, exist_ok=True)

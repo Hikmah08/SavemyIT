@@ -74,5 +74,7 @@ npx next build
 ## Email & Opportunity Verification Workflows
 
 * **Email Verification (Local Development):** Outgoing verification and reset emails are captured locally into `backend/app/data/dev_email_outbox.json` and presented directly in the registration confirmation screen for seamless local activation.
-* **Production Email:** Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` in `.env`.
+* **Production Email:** Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_FROM_EMAIL`. Authenticated SMTP is required for registration verification and password resets.
+* **Production Documents:** Configure the private S3-compatible `S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY`; document uploads fail closed when production storage is unavailable.
+* **Production Database and Web:** Set `ENVIRONMENT=production`, `DATABASE_URL`, `SECRET_KEY`, `FRONTEND_URL`, and `CORS_ORIGINS` (a JSON array containing the HTTPS frontend origin). The frontend reads the public backend origin from `NEXT_PUBLIC_API_URL`.
 * **Live Opportunity Feeds:** Live queries are dispatched asynchronously to public endpoints. If network is disconnected, the system seamlessly falls back to curated opportunities without failing.

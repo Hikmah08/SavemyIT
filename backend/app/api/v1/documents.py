@@ -1,7 +1,8 @@
 import os
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
-from fastapi.responses import FileResponse
+import mimetypes
+from urllib.parse import quote
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status, Response
 from sqlalchemy.orm import Session
 from app.models.db_models import get_db, DBUser
 from app.models.schemas import DocumentOut
@@ -9,6 +10,12 @@ from app.repositories.database import repo
 from app.core.auth import get_current_user
 from app.core.config import settings
 from app.services.cv_parser import CVParserService
+from app.services.document_storage import (
+    DocumentNotFound,
+    DocumentStorageUnavailable,
+    read_document,
+    store_document,
+)
 
 router = APIRouter()
 
@@ -36,11 +43,15 @@ async def upload_document(
         raise HTTPException(status_code=400, detail="File size exceeds maximum limit of 10MB.")
 
     # Unique sanitized storage filename
-    storage_name = f"{current_user.id}_{uuid.uuid4().hex[:8]}{ext}"
-    storage_path = os.path.join(settings.UPLOADS_DIR, storage_name)
-
-    with open(storage_path, "wb") as f:
-        f.write(content)
+    storage_name = f"{current_user.id}_{uuid.uuid4().hex}{ext}"
+    content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    try:
+        store_document(storage_name, content, content_type)
+    except DocumentStorageUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Private document storage is unavailable. Please try again later."
+        ) from exc
 
     extracted_text = None
     if ext == ".pdf":
@@ -84,11 +95,24 @@ def download_document(
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found or access denied.")
 
-    filepath = os.path.join(settings.UPLOADS_DIR, doc.filename)
-    if not os.path.exists(filepath):
+    try:
+        content = read_document(doc.filename)
+    except DocumentNotFound as exc:
         raise HTTPException(status_code=404, detail="Document file missing on disk.")
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Document file missing on disk.") from exc
+    except DocumentStorageUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Private document storage is unavailable. Please try again later."
+        ) from exc
 
-    return FileResponse(filepath, filename=doc.original_filename)
+    filename = quote(doc.original_filename, safe="")
+    return Response(
+        content=content,
+        media_type=mimetypes.guess_type(doc.original_filename)[0] or "application/octet-stream",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+    )
 
 @router.post("/parse-cv")
 async def parse_cv(file: UploadFile = File(...)):

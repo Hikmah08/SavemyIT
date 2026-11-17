@@ -34,3 +34,43 @@ def test_production_missing_database_url_raises_error():
         _ = s.db_url
     assert "CRITICAL STARTUP ERROR" in str(exc.value)
     assert "DATABASE_URL must be set in production" in str(exc.value)
+
+def test_production_rejects_sqlite_database_url():
+    s = Settings(ENVIRONMENT="production", DATABASE_URL="sqlite:///./local.db")
+    with pytest.raises(ValueError, match="must use PostgreSQL"):
+        _ = s.db_url
+
+def test_production_rejects_short_secret_key():
+    s = Settings(
+        ENVIRONMENT="production",
+        DATABASE_URL="postgresql://db.host.com:5432/mydb",
+        SECRET_KEY="too-short",
+    )
+    with pytest.raises(ValueError, match="at least 32 characters"):
+        s.validate_production_settings()
+
+def test_production_accepts_configured_secret_and_database():
+    s = Settings(
+        ENVIRONMENT="production",
+        DATABASE_URL="postgresql://db.host.com:5432/mydb",
+        SECRET_KEY="a" * 64,
+        FRONTEND_URL="https://savemyit.vercel.app",
+        CORS_ORIGINS=["https://savemyit.vercel.app"],
+    )
+    s.validate_production_settings()
+
+def test_production_rejects_http_cors_origins():
+    s = Settings(
+        ENVIRONMENT="production",
+        DATABASE_URL="postgresql://db.host.com:5432/mydb",
+        SECRET_KEY="a" * 64,
+        FRONTEND_URL="https://savemyit.vercel.app",
+        CORS_ORIGINS=["http://savemyit.vercel.app"],
+    )
+    with pytest.raises(ValueError, match="CORS_ORIGINS"):
+        s.validate_production_settings()
+
+def test_cors_origins_accept_json_environment_value(monkeypatch):
+    monkeypatch.setenv("CORS_ORIGINS", '["https://savemyit.vercel.app"]')
+    s = Settings(_env_file=None)
+    assert s.CORS_ORIGINS == ["https://savemyit.vercel.app"]

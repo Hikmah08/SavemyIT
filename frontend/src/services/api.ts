@@ -4,6 +4,10 @@ const API_BASE = (() => {
   return envUrl.endsWith("/api/v1") ? envUrl : `${envUrl.replace(/\/+$/, "")}/api/v1`;
 })();
 
+function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
+  return fetch(input, { ...init, credentials: "include" });
+}
+
 let storedToken: string | null = null;
 if (typeof window !== "undefined") {
   storedToken = localStorage.getItem("savemyit_token");
@@ -31,7 +35,7 @@ function authHeaders(): Record<string, string> {
 
 // Authentication & Password Reset
 export async function registerUser(payload: any) {
-  const res = await fetch(`${API_BASE}/auth/register`, {
+  const res = await apiFetch(`${API_BASE}/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -44,7 +48,7 @@ export async function registerUser(payload: any) {
 }
 
 export async function verifyEmail(token: string) {
-  const res = await fetch(`${API_BASE}/auth/verify-email`, {
+  const res = await apiFetch(`${API_BASE}/auth/verify-email`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token }),
@@ -61,7 +65,7 @@ export async function verifyEmail(token: string) {
 }
 
 export async function requestPasswordReset(email: string) {
-  const res = await fetch(`${API_BASE}/auth/password-reset-request`, {
+  const res = await apiFetch(`${API_BASE}/auth/password-reset-request`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email }),
@@ -74,7 +78,7 @@ export async function requestPasswordReset(email: string) {
 }
 
 export async function confirmPasswordReset(payload: { token: string; new_password: string }) {
-  const res = await fetch(`${API_BASE}/auth/password-reset-confirm`, {
+  const res = await apiFetch(`${API_BASE}/auth/password-reset-confirm`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -88,7 +92,7 @@ export async function confirmPasswordReset(payload: { token: string; new_passwor
 
 export async function signInUser(payload: any) {
   try {
-    const res = await fetch(`${API_BASE}/auth/sign-in`, {
+    const res = await apiFetch(`${API_BASE}/auth/sign-in`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -118,11 +122,11 @@ export async function signInUser(payload: any) {
 
 export async function signOutUser() {
   setAuthToken(null);
-  await fetch(`${API_BASE}/auth/sign-out`, { method: "POST" });
+  await apiFetch(`${API_BASE}/auth/sign-out`, { method: "POST" });
 }
 
 export async function fetchCurrentUser() {
-  const res = await fetch(`${API_BASE}/auth/me`, {
+  const res = await apiFetch(`${API_BASE}/auth/me`, {
     headers: { ...authHeaders() },
   });
   if (!res.ok) throw new Error("Unauthorized");
@@ -130,7 +134,7 @@ export async function fetchCurrentUser() {
 }
 
 export async function updateAccountSettings(payload: any) {
-  const res = await fetch(`${API_BASE}/auth/account`, {
+  const res = await apiFetch(`${API_BASE}/auth/account`, {
     method: "PUT",
     headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify(payload),
@@ -144,7 +148,7 @@ export async function updateAccountSettings(payload: any) {
 
 // Profile
 export async function fetchProfile() {
-  const res = await fetch(`${API_BASE}/profile`, {
+  const res = await apiFetch(`${API_BASE}/profile`, {
     headers: { ...authHeaders() },
   });
   if (!res.ok) throw new Error("Failed to load profile");
@@ -152,7 +156,7 @@ export async function fetchProfile() {
 }
 
 export async function updateProfile(data: any) {
-  const res = await fetch(`${API_BASE}/profile`, {
+  const res = await apiFetch(`${API_BASE}/profile`, {
     method: "PUT",
     headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify(data),
@@ -206,7 +210,7 @@ export const SOCIAL_PLATFORM_OPTIONS = [
 ] as const;
 
 export async function fetchSocialProfiles(): Promise<SocialProfileLink[]> {
-  const res = await fetch(`${API_BASE}/profile/social-profiles`, {
+  const res = await apiFetch(`${API_BASE}/profile/social-profiles`, {
     headers: { ...authHeaders() },
   });
   if (!res.ok) throw new Error("Failed to fetch social profiles");
@@ -219,7 +223,7 @@ export async function addSocialProfile(payload: {
   username?: string;
   display_label?: string;
 }): Promise<SocialProfileLink> {
-  const res = await fetch(`${API_BASE}/profile/social-profiles`, {
+  const res = await apiFetch(`${API_BASE}/profile/social-profiles`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify(payload),
@@ -235,7 +239,7 @@ export async function updateSocialProfile(
   profileId: string,
   updates: { url?: string; username?: string; display_label?: string; connection_state?: string }
 ): Promise<SocialProfileLink> {
-  const res = await fetch(`${API_BASE}/profile/social-profiles/${profileId}`, {
+  const res = await apiFetch(`${API_BASE}/profile/social-profiles/${profileId}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify(updates),
@@ -245,7 +249,7 @@ export async function updateSocialProfile(
 }
 
 export async function deleteSocialProfile(profileId: string): Promise<{ status: string; message: string }> {
-  const res = await fetch(`${API_BASE}/profile/social-profiles/${profileId}`, {
+  const res = await apiFetch(`${API_BASE}/profile/social-profiles/${profileId}`, {
     method: "DELETE",
     headers: { ...authHeaders() },
   });
@@ -259,7 +263,7 @@ export async function grantSocialConsent(profileId: string): Promise<{
   message: string;
   next_steps: string[];
 }> {
-  const res = await fetch(`${API_BASE}/profile/social-profiles/${profileId}/consent`, {
+  const res = await apiFetch(`${API_BASE}/profile/social-profiles/${profileId}/consent`, {
     method: "POST",
     headers: { ...authHeaders() },
   });
@@ -271,7 +275,7 @@ export async function grantSocialConsent(profileId: string): Promise<{
 }
 
 export async function fetchSkills(): Promise<SkillRecord[]> {
-  const res = await fetch(`${API_BASE}/profile/skills`, {
+  const res = await apiFetch(`${API_BASE}/profile/skills`, {
     headers: { ...authHeaders() },
   });
   if (!res.ok) throw new Error("Failed to load skills");
@@ -279,7 +283,7 @@ export async function fetchSkills(): Promise<SkillRecord[]> {
 }
 
 export async function addSkill(skill: Partial<SkillRecord>): Promise<SkillRecord> {
-  const res = await fetch(`${API_BASE}/profile/skills`, {
+  const res = await apiFetch(`${API_BASE}/profile/skills`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify(skill),
@@ -292,7 +296,7 @@ export async function addSkill(skill: Partial<SkillRecord>): Promise<SkillRecord
 }
 
 export async function updateSkill(skillId: string, updates: Partial<SkillRecord>): Promise<SkillRecord> {
-  const res = await fetch(`${API_BASE}/profile/skills/${skillId}`, {
+  const res = await apiFetch(`${API_BASE}/profile/skills/${skillId}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify(updates),
@@ -305,7 +309,7 @@ export async function updateSkill(skillId: string, updates: Partial<SkillRecord>
 }
 
 export async function deleteSkill(skillId: string): Promise<{ status: string; message: string }> {
-  const res = await fetch(`${API_BASE}/profile/skills/${skillId}`, {
+  const res = await apiFetch(`${API_BASE}/profile/skills/${skillId}`, {
     method: "DELETE",
     headers: { ...authHeaders() },
   });
@@ -318,14 +322,14 @@ export async function deleteSkill(skillId: string): Promise<{ status: string; me
 
 // Location dataset
 export async function fetchLocationTree() {
-  const res = await fetch(`${API_BASE}/locations/tree`);
+  const res = await apiFetch(`${API_BASE}/locations/tree`);
   if (!res.ok) return {};
   return res.json();
 }
 
 // Documents
 export async function fetchUserDocuments() {
-  const res = await fetch(`${API_BASE}/documents`, {
+  const res = await apiFetch(`${API_BASE}/documents`, {
     headers: { ...authHeaders() },
   });
   if (!res.ok) throw new Error("Failed to load documents");
@@ -336,7 +340,7 @@ export async function uploadDocument(file: File, docType: string = "cv") {
   const formData = new FormData();
   formData.append("file", file);
   formData.append("document_type", docType);
-  const res = await fetch(`${API_BASE}/documents/upload`, {
+  const res = await apiFetch(`${API_BASE}/documents/upload`, {
     method: "POST",
     headers: { ...authHeaders() },
     body: formData,
@@ -348,7 +352,7 @@ export async function uploadDocument(file: File, docType: string = "cv") {
 export async function uploadCVFile(file: File) {
   const formData = new FormData();
   formData.append("file", file);
-  const res = await fetch(`${API_BASE}/documents/parse-cv`, {
+  const res = await apiFetch(`${API_BASE}/documents/parse-cv`, {
     method: "POST",
     body: formData,
   });
@@ -380,7 +384,7 @@ export async function fetchOpportunities(params?: {
   if (params?.include_live !== undefined) url.searchParams.set("include_live", String(params.include_live));
   if (params?.undergraduate_only !== undefined) url.searchParams.set("undergraduate_only", String(params.undergraduate_only));
   if (params?.source_type) url.searchParams.set("source_type", params.source_type);
-  const res = await fetch(url.toString(), {
+  const res = await apiFetch(url.toString(), {
     headers: { ...authHeaders() },
   });
   if (!res.ok) throw new Error("Search request failed");
@@ -388,7 +392,7 @@ export async function fetchOpportunities(params?: {
 }
 
 export async function toggleSaveOpportunity(oppId: string) {
-  const res = await fetch(`${API_BASE}/opportunities/${oppId}/save`, {
+  const res = await apiFetch(`${API_BASE}/opportunities/${oppId}/save`, {
     method: "PUT",
     headers: { ...authHeaders() },
   });
@@ -396,7 +400,7 @@ export async function toggleSaveOpportunity(oppId: string) {
 }
 
 export async function fetchOpportunityMatch(oppId: string) {
-  const res = await fetch(`${API_BASE}/matches/${oppId}`, {
+  const res = await apiFetch(`${API_BASE}/matches/${oppId}`, {
     headers: { ...authHeaders() },
   });
   return res.json();
@@ -404,14 +408,14 @@ export async function fetchOpportunityMatch(oppId: string) {
 
 // Applications & Form Preparation
 export async function fetchApplications() {
-  const res = await fetch(`${API_BASE}/applications`, {
+  const res = await apiFetch(`${API_BASE}/applications`, {
     headers: { ...authHeaders() },
   });
   return res.json();
 }
 
 export async function prepareFormMapping(opportunityId: string) {
-  const res = await fetch(`${API_BASE}/applications/prepare-form/${opportunityId}`, {
+  const res = await apiFetch(`${API_BASE}/applications/prepare-form/${opportunityId}`, {
     headers: { ...authHeaders() },
   });
   if (!res.ok) throw new Error("Form preparation failed");
@@ -419,14 +423,14 @@ export async function prepareFormMapping(opportunityId: string) {
 }
 
 export async function fetchApplication(appId: string) {
-  const res = await fetch(`${API_BASE}/applications/${appId}`, {
+  const res = await apiFetch(`${API_BASE}/applications/${appId}`, {
     headers: { ...authHeaders() },
   });
   return res.json();
 }
 
 export async function createApplicationFromOpportunity(oppId: string) {
-  const res = await fetch(`${API_BASE}/applications/from-opportunity/${oppId}`, {
+  const res = await apiFetch(`${API_BASE}/applications/from-opportunity/${oppId}`, {
     method: "POST",
     headers: { ...authHeaders() },
   });
@@ -438,7 +442,7 @@ export async function createApplicationFromOpportunity(oppId: string) {
 }
 
 export async function updateApplication(appId: string, payload: any) {
-  const res = await fetch(`${API_BASE}/applications/${appId}`, {
+  const res = await apiFetch(`${API_BASE}/applications/${appId}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify(payload),
@@ -449,7 +453,7 @@ export async function updateApplication(appId: string, payload: any) {
 
 // Approvals & Submission
 export async function approveApplication(appId: string, confirmed: boolean) {
-  const res = await fetch(`${API_BASE}/approvals/${appId}/approve`, {
+  const res = await apiFetch(`${API_BASE}/approvals/${appId}/approve`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify({ confirmed }),
@@ -462,7 +466,7 @@ export async function approveApplication(appId: string, confirmed: boolean) {
 }
 
 export async function submitApplication(appId: string) {
-  const res = await fetch(`${API_BASE}/approvals/${appId}/submit`, {
+  const res = await apiFetch(`${API_BASE}/approvals/${appId}/submit`, {
     method: "POST",
     headers: { ...authHeaders() },
   });
@@ -475,7 +479,7 @@ export async function submitApplication(appId: string) {
 
 // AI Service & CV Intelligence
 export async function fetchAIStatus() {
-  const res = await fetch(`${API_BASE}/cv/status`, {
+  const res = await apiFetch(`${API_BASE}/cv/status`, {
     headers: { ...authHeaders() },
   });
   if (!res.ok) return { is_configured: false, provider: "Deterministic Engine" };
@@ -483,7 +487,7 @@ export async function fetchAIStatus() {
 }
 
 export async function generateAISummary(tone: string = "balanced") {
-  const res = await fetch(`${API_BASE}/cv/generate-summary`, {
+  const res = await apiFetch(`${API_BASE}/cv/generate-summary`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify({ tone }),
@@ -493,7 +497,7 @@ export async function generateAISummary(tone: string = "balanced") {
 }
 
 export async function tailorCVForOpportunity(opportunityId: string) {
-  const res = await fetch(`${API_BASE}/cv/tailor-cv/${opportunityId}`, {
+  const res = await apiFetch(`${API_BASE}/cv/tailor-cv/${opportunityId}`, {
     method: "POST",
     headers: { ...authHeaders() },
   });
@@ -502,7 +506,7 @@ export async function tailorCVForOpportunity(opportunityId: string) {
 }
 
 export async function suggestQuestionAnswer(question: string, opportunity?: any) {
-  const res = await fetch(`${API_BASE}/cv/suggest-answer`, {
+  const res = await apiFetch(`${API_BASE}/cv/suggest-answer`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify({ question, opportunity }),
