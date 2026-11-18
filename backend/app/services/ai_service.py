@@ -20,44 +20,39 @@ class AIService:
     @staticmethod
     def generate_professional_summary(profile: dict[str, Any], tone: str = "balanced") -> dict[str, Any]:
         """
-        Synthesizes a compelling, truthful summary based strictly on profile education, skills, and projects.
+        Summarizes only details explicitly saved in the user's profile.
         """
-        name = profile.get("full_name") or "Applicant"
-        headline = profile.get("headline") or ""
+        headline = profile.get("headline")
         skills = profile.get("skills") or []
-        edu_list = profile.get("education") or []
-        top_edu = edu_list[0] if edu_list else {}
-        inst = top_edu.get("institution", "Tertiary Institution")
-        course = top_edu.get("course", "Academic Discipline")
-        gpa = top_edu.get("gpa")
+        education = profile.get("education") or []
+        top_education = education[0] if education else {}
+        course = top_education.get("course")
+        institution = top_education.get("institution")
 
-        skills_str = ", ".join(skills[:5]) if skills else "analytical problem-solving and collaboration"
+        facts = []
+        if headline:
+            facts.append(str(headline))
+        if course and institution:
+            facts.append(f"{course} at {institution}")
+        elif course:
+            facts.append(f"Course of study: {course}")
+        elif institution:
+            facts.append(f"Institution: {institution}")
+        if skills:
+            facts.append(f"Profile-listed skills: {', '.join(str(skill) for skill in skills[:5])}")
 
-        if tone == "technical":
-            summary = (
-                f"Results-driven {course} student at {inst} with focused competencies in {skills_str}. "
-                f"Proven track record of completing rigorous academic projects, adhering to robust engineering standards, "
-                f"and applying theoretical concepts to practical challenges."
-            )
-        elif tone == "creative":
-            summary = (
-                f"Innovative and inquisitive {course} scholar at {inst}. Combines hands-on experience in {skills_str} "
-                f"with a keen eye for problem discovery, impact-driven execution, and interdisciplinary collaboration."
-            )
-        else: # balanced / standard
-            gpa_phrase = f" maintaining a strong academic standing ({gpa})" if gpa else ""
-            summary = (
-                f"Dedicated {course} candidate at {inst}{gpa_phrase}, specializing in {skills_str}. "
-                f"Eager to contribute analytical rigor, proactive execution, and cross-functional teamwork "
-                f"to dynamic internship programs."
-            )
+        summary = (
+            ". ".join(facts)
+            if facts
+            else "Add education, skills, or a professional headline to your profile to generate a profile-based summary."
+        )
 
         return {
             "summary": summary,
             "provider": AIService.get_provider_name(),
             "provenance": ["education", "skills", "headline"],
             "is_truthful": True,
-            "verification_note": "Summary synthesized directly from your verified educational background and saved skills."
+            "verification_note": "Generated only from details saved in your profile; review before use."
         }
 
     @staticmethod
@@ -93,9 +88,10 @@ class AIService:
         summary_result = AIService.generate_professional_summary(profile, tone="balanced")
         tailored_summary = (
             f"{summary_result['summary']} Targeted for the {opportunity.get('title')} role at "
-            f"{opportunity.get('organization')}, bringing immediate familiarity with "
-            f"{', '.join(matched_skills[:3]) if matched_skills else 'core industry competencies'}."
+            f"{opportunity.get('organization')}."
         )
+        if matched_skills:
+            tailored_summary += f" Profile-listed matching skills: {', '.join(matched_skills[:3])}."
 
         return {
             "opportunity_id": opportunity.get("id"),
@@ -114,7 +110,7 @@ class AIService:
                 f"Consider adding coursework or certifications if you have prior exposure to: {', '.join(missing_skills[:3])}."
             ] if missing_skills else [],
             "provider": AIService.get_provider_name(),
-            "truthfulness_seal": "Strict Verification: No synthetic skills or credentials were generated."
+            "truthfulness_seal": "Uses saved profile details and opportunity context only; no unsupported credentials or skills were generated."
         }
 
     @staticmethod
@@ -124,13 +120,11 @@ class AIService:
         """
         q_lower = question.lower()
         vault = profile.get("reusable_vault") or {}
-        user_name = profile.get("full_name") or "Candidate"
         org = opportunity.get("organization") or "the organization"
         role = opportunity.get("title") or "the position"
-        industry = opportunity.get("industry") or "this industry"
 
         suggested_answer = ""
-        provenance = "Profile Credentials"
+        provenance = "User Input Required"
 
         if "about yourself" in q_lower:
             if vault.get("tell_me_about_yourself"):
@@ -138,28 +132,24 @@ class AIService:
                 provenance = "Reusable Application Vault"
             else:
                 summary = AIService.generate_professional_summary(profile)["summary"]
-                suggested_answer = f"{summary} I am currently applying for {role} at {org} to contribute my technical foundation and continue developing practical competencies."
-                provenance = "Synthesized from Academic & Skill Records"
+                suggested_answer = summary
+                provenance = "Saved Profile Details"
         elif "why" in q_lower and ("interested" in q_lower or "join" in q_lower or "apply" in q_lower):
             if vault.get("why_interested_default"):
-                suggested_answer = f"{vault['why_interested_default']} Specifically, {org}'s work in {industry} aligns directly with my career goals in {role}."
-                provenance = "Reusable Application Vault + Opportunity Context"
+                suggested_answer = vault["why_interested_default"]
+                provenance = "Reusable Application Vault"
             else:
-                suggested_answer = (
-                    f"I have followed {org}'s footprint in {industry} with great respect. "
-                    f"The {role} opportunity offers an ideal environment to apply my training in {', '.join(profile.get('skills', [])[:3])} "
-                    f"while learning from world-class professionals on high-impact projects."
-                )
-                provenance = "Opportunity Requirements & User Skills"
+                suggested_answer = f"Add your personal reasons for applying to {role} at {org}; no reason has been saved in your profile."
         elif "strength" in q_lower:
-            suggested_answer = vault.get("strengths") or f"My core strengths include rigorous analytical thinking, rapid adaptation to new tools ({', '.join(profile.get('skills', [])[:3])}), and collaborative execution."
-            provenance = "Profile Skills & Reusable Vault"
+            suggested_answer = vault.get("strengths") or "Add your own strengths to the Reusable Application Vault to draft this answer."
+            provenance = "Reusable Application Vault" if vault.get("strengths") else "User Input Required"
         elif "leadership" in q_lower:
-            suggested_answer = vault.get("leadership_example") or "In my academic and group project work, I regularly take the initiative to coordinate deliverable timelines, facilitate technical reviews, and ensure each team member is equipped to succeed."
-            provenance = "Reusable Vault / Standard Template"
+            suggested_answer = vault.get("leadership_example") or "Add a real leadership example to the Reusable Application Vault to draft this answer."
+            provenance = "Reusable Application Vault" if vault.get("leadership_example") else "User Input Required"
         else:
-            suggested_answer = f"Based on my qualifications at {profile.get('education', [{}])[0].get('institution', 'University')} and skills in {', '.join(profile.get('skills', [])[:3])}, I am confident in meeting the rigorous demands of this role at {org}."
-            provenance = "Profile Overview"
+            summary = AIService.generate_professional_summary(profile)["summary"]
+            suggested_answer = f"Use your own details to answer this question. Saved profile summary: {summary}"
+            provenance = "Saved Profile Details; User Review Required"
 
         return {
             "question": question,

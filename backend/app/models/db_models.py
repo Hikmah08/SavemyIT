@@ -18,9 +18,7 @@ class DBUser(Base):
     full_name = Column(String, nullable=False)
     display_name = Column(String, nullable=True)
     is_active = Column(Boolean, default=True)
-    is_verified = Column(Boolean, default=False)
-    verification_token = Column(String, nullable=True, index=True)
-    verification_token_expires = Column(DateTime, nullable=True)
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
     password_reset_token = Column(String, nullable=True, index=True)
     password_reset_expires = Column(DateTime, nullable=True)
     avatar_url = Column(String, nullable=True)
@@ -86,17 +84,23 @@ class DBOpportunity(Base):
     organization = Column(String, nullable=False)
     department = Column(String, nullable=True)
     location = Column(String, nullable=False)
+    country = Column(String, default="Not specified by source")
     is_remote = Column(Boolean, default=False)
     industry = Column(String, nullable=False)
-    employment_type = Column(String, default="Internship")
+    category = Column(String, default="Opportunity")
+    employment_type = Column(String, default="Not specified by source")
     duration = Column(String, nullable=True)
     compensation = Column(String, nullable=True)
     deadline = Column(String, nullable=False)
+    publication_date = Column(String, nullable=True)
     url = Column(String, nullable=False)
     description = Column(Text, nullable=False)
     requirements_data = Column(Text, default="[]")
     preferred_skills_data = Column(Text, default="[]")
-    source = Column(String, default="Curated Sample")
+    eligible_levels_data = Column(Text, default="[]")
+    source = Column(String, default="External source (unverified)")
+    source_type = Column(String, default="External job board")
+    verified = Column(Boolean, nullable=False, default=False, server_default="false")
     status = Column(String, default="active")
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
@@ -173,8 +177,7 @@ def init_db():
         "users": {
             "username": "VARCHAR",
             "display_name": "VARCHAR",
-            "verification_token": "VARCHAR",
-            "verification_token_expires": "TIMESTAMP",
+            "token_version": "INTEGER NOT NULL DEFAULT 0",
             "password_reset_token": "VARCHAR",
             "password_reset_expires": "TIMESTAMP",
             "avatar_url": "VARCHAR",
@@ -187,6 +190,14 @@ def init_db():
         "applications": {
             "attached_document_ids_data": "TEXT DEFAULT '[]'",
             "checklist_data": "TEXT DEFAULT '{}'",
+        },
+        "opportunities": {
+            "country": "VARCHAR DEFAULT 'Not specified by source'",
+            "category": "VARCHAR DEFAULT 'Opportunity'",
+            "publication_date": "VARCHAR",
+            "eligible_levels_data": "TEXT DEFAULT '[]'",
+            "source_type": "VARCHAR DEFAULT 'External job board'",
+            "verified": "BOOLEAN NOT NULL DEFAULT FALSE",
         },
     }
 

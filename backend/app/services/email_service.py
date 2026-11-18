@@ -22,18 +22,28 @@ class EmailDeliveryError(RuntimeError):
 
 class EmailService:
     @staticmethod
+    def missing_configuration() -> list[str]:
+        required = {
+            "SMTP_HOST": settings.SMTP_HOST,
+            "SMTP_USERNAME": settings.SMTP_USERNAME,
+            "SMTP_PASSWORD": settings.SMTP_PASSWORD,
+            "SMTP_FROM_EMAIL": settings.SMTP_FROM_EMAIL,
+        }
+        return [name for name, value in required.items() if not value]
+
+    @staticmethod
     def is_configured() -> bool:
-        return bool(
-            settings.SMTP_HOST
-            and settings.SMTP_FROM_EMAIL
-            and settings.SMTP_USERNAME
-            and settings.SMTP_PASSWORD
-        )
+        return not EmailService.missing_configuration()
 
     @staticmethod
     def _send(to_email: str, subject: str, body: str) -> None:
-        if not EmailService.is_configured():
-            raise EmailNotConfigured("Production email delivery is not configured.")
+        missing = EmailService.missing_configuration()
+        if missing:
+            raise EmailNotConfigured(
+                "Production email delivery is not configured. Set "
+                + ", ".join(missing)
+                + " in the backend service environment."
+            )
 
         message = EmailMessage()
         message["From"] = f"{settings.SMTP_FROM_NAME} <{settings.SMTP_FROM_EMAIL}>"
@@ -49,14 +59,12 @@ class EmailService:
                     timeout=20,
                     context=ssl.create_default_context(),
                 ) as server:
-                    if settings.SMTP_USERNAME:
-                        server.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
+                    server.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
                     server.send_message(message)
             else:
                 with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=20) as server:
                     server.starttls(context=ssl.create_default_context())
-                    if settings.SMTP_USERNAME:
-                        server.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
+                    server.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
                     server.send_message(message)
         except (OSError, smtplib.SMTPException) as exc:
             raise EmailDeliveryError("The configured email provider could not deliver the message.") from exc
@@ -89,23 +97,6 @@ class EmailService:
             "dev_url": record["url"],
             "token": record["token"],
         }
-
-    @staticmethod
-    def send_verification_email(to_email: str, token: str, full_name: str) -> dict:
-        verify_url = f"{settings.FRONTEND_URL.rstrip('/')}?{urlencode({'verify-email': token})}"
-        subject = "Verify your SavemyIT Account"
-        body = f"Hello {full_name},\n\nVerify your SavemyIT account using this link:\n{verify_url}\n"
-        record = {
-            "type": "email_verification",
-            "to": to_email,
-            "recipient_name": full_name,
-            "subject": subject,
-            "token": token,
-            "url": verify_url,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "status": "captured_locally_dev",
-        }
-        return EmailService._dispatch(to_email, subject, body, record)
 
     @staticmethod
     def send_password_reset_email(to_email: str, token: str) -> dict:

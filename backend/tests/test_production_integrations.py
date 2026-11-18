@@ -12,7 +12,7 @@ from app.services.document_storage import (
     read_document,
     store_document,
 )
-from app.services.email_service import EmailService
+from app.services.email_service import EmailNotConfigured, EmailService
 
 client = TestClient(app)
 
@@ -24,20 +24,48 @@ def test_email_requires_authenticated_smtp_configuration(monkeypatch):
     monkeypatch.setattr(settings, "SMTP_PASSWORD", None)
 
     assert not EmailService.is_configured()
+    assert EmailService.missing_configuration() == ["SMTP_USERNAME", "SMTP_PASSWORD"]
 
     monkeypatch.setattr(settings, "SMTP_USERNAME", "smtp-user")
     monkeypatch.setattr(settings, "SMTP_PASSWORD", "smtp-password")
     assert EmailService.is_configured()
 
 
-def test_production_registration_does_not_return_verification_token(monkeypatch):
+def test_missing_smtp_configuration_error_names_required_variables(monkeypatch):
+    monkeypatch.setattr(settings, "SMTP_HOST", None)
+    monkeypatch.setattr(settings, "SMTP_USERNAME", None)
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", None)
+    monkeypatch.setattr(settings, "SMTP_FROM_EMAIL", None)
+
+    with pytest.raises(
+        EmailNotConfigured,
+        match="SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM_EMAIL",
+    ):
+        EmailService._send("person@example.test", "Test", "Test message")
+
+
+def test_password_reset_reports_missing_smtp_variable_names(monkeypatch):
     monkeypatch.setattr(settings, "ENVIRONMENT", "production")
-    monkeypatch.setattr(EmailService, "is_configured", staticmethod(lambda: True))
-    monkeypatch.setattr(
-        EmailService,
-        "send_verification_email",
-        staticmethod(lambda *args: {"success": True, "token": "private-token", "dev_url": "private-url"}),
+    monkeypatch.setattr(settings, "SMTP_HOST", None)
+    monkeypatch.setattr(settings, "SMTP_USERNAME", None)
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", None)
+    monkeypatch.setattr(settings, "SMTP_FROM_EMAIL", None)
+
+    response = client.post(
+        "/api/v1/auth/password-reset-request",
+        json={"email": "user@example.com"},
     )
+
+    assert response.status_code == 503
+    assert "SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM_EMAIL" in response.json()["detail"]
+
+
+def test_production_registration_does_not_require_email_configuration(monkeypatch):
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "SMTP_HOST", None)
+    monkeypatch.setattr(settings, "SMTP_USERNAME", None)
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", None)
+    monkeypatch.setattr(settings, "SMTP_FROM_EMAIL", None)
 
     response = client.post(
         "/api/v1/auth/register",
@@ -49,9 +77,13 @@ def test_production_registration_does_not_return_verification_token(monkeypatch)
     )
 
     assert response.status_code == 200
-    assert "dev_token" not in response.json()
-    assert "dev_verification_link" not in response.json()
-    assert "private-token" not in response.text
+    assert response.json()["message"] == "Account created successfully."
+    assert response.json()["user"]["email"].startswith("production_")
+    assert "access_token" not in response.json()
+    cookie = response.headers["set-cookie"].lower()
+    assert "secure" in cookie
+    assert "httponly" in cookie
+    assert "samesite=none" in cookie
 
 
 def test_production_auth_cookie_is_secure_and_cross_site(monkeypatch):

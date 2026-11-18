@@ -41,13 +41,9 @@ def _discovery_meta(pub_date: str | None = None) -> dict:
         "source_type": "Official Employer"
     }
 
-# ── Nigeria Undergraduate Internship & SIWES Opportunity Feed ────────────────
-# All entries here must be:
-#   - Open to current undergraduate university/polytechnic students
-#   - NOT graduate trainee, postgraduate, scholarship or general NYSC-only roles
-#   - Within the active 4-calendar-month recency window (pub dates set to Nov 2026)
+# ── Legacy static opportunity data (disabled; not a verified source) ─────────
 # ─────────────────────────────────────────────────────────────────────────────
-NIGERIA_AND_GLOBAL_FEEDS = [
+_UNVERIFIED_LEGACY_FEEDS = [
     {
         "id": "opp-ng-002",
         "title": "Agronomy & Agribusiness Field Internship",
@@ -511,6 +507,9 @@ NIGERIA_AND_GLOBAL_FEEDS = [
     }
 ]
 
+# The former static list contained unverified openings, fabricated dates, and
+# compensation details. Only live provider records may be displayed as opportunities.
+NIGERIA_AND_GLOBAL_FEEDS: list[dict[str, Any]] = []
 
 class OpportunityDiscoveryService:
     @staticmethod
@@ -526,13 +525,9 @@ class OpportunityDiscoveryService:
         limit: int = 50
     ) -> list[dict[str, Any]]:
         """
-        Nigeria Undergraduate Internship Discovery Engine:
-        1. Exclusively targets undergraduate internships, SIWES/IT placements, and
-           student internships. Excludes graduate trainee, scholarships, fellowships,
-           postgraduate-only roles, and NYSC-only opportunities.
-        2. Strict 4-calendar-month recency filter (Africa/Lagos timezone).
-        3. Real deadline verification, deduplication, and sort order.
-        4. Source failures are caught individually — a failed source never crashes the pipeline.
+        Returns current source records without inventing employment details.
+        When strict recency is enabled, records without a source publication date
+        are excluded rather than being assigned a synthetic date.
         """
         now_lagos = get_current_lagos_time()
         four_month_cutoff = calculate_four_month_cutoff(now_lagos)
@@ -550,109 +545,11 @@ class OpportunityDiscoveryService:
             return f"{opp.get('organization','').lower().strip()}|{opp.get('title','').lower().strip()[:35]}"
 
         logger.info(
-            f"Opportunity discovery: checking {len(NIGERIA_AND_GLOBAL_FEEDS)} seeded entries "
+            f"Opportunity discovery: querying external source "
             f"[query={q!r}, location={loc!r}, industry={ind!r}, undergraduate_only={undergraduate_only}]"
         )
 
-        for opp in NIGERIA_AND_GLOBAL_FEEDS:
-            try:
-                # 1. Undergraduate-only filter
-                if undergraduate_only:
-                    opp_cat_lower = opp.get("category", "").lower()
-                    opp_employment_lower = opp.get("employment_type", "").lower()
-                    # Reject if the category is a non-undergraduate category
-                    # Unless it also explicitly mentions undergraduate/student/SIWES
-                    is_non_undergrad = any(nc in opp_cat_lower for nc in NON_UNDERGRADUATE_CATEGORIES)
-                    has_undergrad_signal = (
-                        "undergraduate" in opp_cat_lower or
-                        "student" in opp_cat_lower or
-                        "siwes" in opp_cat_lower or
-                        "industrial training" in opp_cat_lower or
-                        "intern" in opp_cat_lower or
-                        "undergraduate" in " ".join(opp.get("eligible_levels", [])).lower()
-                    )
-                    if is_non_undergrad and not has_undergrad_signal:
-                        logger.debug(f"Skipping non-undergraduate: {opp['title']}")
-                        continue
-
-                # 2. Strict Recency Verification
-                pub_str = opp.get("publication_date")
-                if strict_recency and pub_str:
-                    try:
-                        pub_dt = datetime.strptime(pub_str, "%Y-%m-%d").replace(tzinfo=LAGOS_TZ)
-                        if pub_dt < four_month_cutoff:
-                            logger.debug(f"Skipping (too old: {pub_str}): {opp['title']}")
-                            continue
-                    except Exception:
-                        pass
-
-                # 3. Check Deadline Expiration
-                deadline_str = opp.get("deadline")
-                if deadline_str:
-                    try:
-                        dl_dt = datetime.strptime(deadline_str, "%Y-%m-%d").replace(tzinfo=LAGOS_TZ)
-                        if dl_dt < now_lagos.replace(hour=0, minute=0, second=0):
-                            logger.debug(f"Skipping expired: {opp['title']}")
-                            continue
-                    except Exception:
-                        pass
-
-                # 4. Category Filter
-                opp_cat = opp.get("category", "Internship").lower()
-                if cat and cat not in ("all categories", "all") and cat not in opp_cat:
-                    continue
-
-                # 5. Industry Filter
-                opp_ind = opp.get("industry", "").lower()
-                if ind and ind not in ("all disciplines", "all") and ind not in opp_ind:
-                    continue
-
-                # 6. Location Filter
-                opp_loc = opp.get("location", "").lower()
-                if loc:
-                    if not (loc in opp_loc or (opp.get("is_remote") and ("remote" in loc or "any" in loc or "online" in loc))):
-                        continue
-
-                # 7. Source Type Filter
-                if src_type_filter:
-                    if src_type_filter not in opp.get("source_type", "").lower():
-                        continue
-
-                # 8. Query Match (title, org, desc, skills, requirements)
-                if q:
-                    combined_text = " ".join([
-                        opp.get("title", ""),
-                        opp.get("organization", ""),
-                        opp.get("industry", ""),
-                        opp.get("description", ""),
-                        " ".join(opp.get("preferred_skills", [])),
-                        " ".join(opp.get("requirements", []))
-                    ]).lower()
-                    if q not in combined_text:
-                        continue
-
-                # 9. Deduplication
-                dk = dedup_key(opp)
-                if dk in seen_keys:
-                    logger.debug(f"Deduplicating: {opp['title']}")
-                    continue
-                seen_keys.add(dk)
-
-                # Annotate with recency metadata
-                annotated = dict(opp)
-                annotated["cutoff_applied"] = four_month_cutoff.strftime("%Y-%m-%d")
-                annotated["is_recent"] = True
-                annotated["recency_status"] = "Published within 4 months"
-                results.append(annotated)
-
-            except Exception as e:
-                logger.error(f"Error processing seeded opportunity {opp.get('id', '?')}: {e}")
-                continue
-
-        logger.info(f"Seeded feed: {len(results)} opportunities passed all filters")
-
-        # Live external fallback (Arbeitnow) — only when query is specified and under limit
-        if len(results) < limit and q:
+        if limit > 0:
             try:
                 async with httpx.AsyncClient(timeout=4.0) as client:
                     resp = await client.get("https://www.arbeitnow.com/api/job-board-api")
@@ -662,58 +559,111 @@ class OpportunityDiscoveryService:
                         accepted = 0
                         for item in data:
                             try:
-                                title = item.get("title", "")
-                                desc = item.get("description", "")
-                                tags = item.get("tags", [])
-                                item_loc = (item.get("location") or "").lower()
-                                title_lower = title.lower()
+                                title = str(item.get("title") or "").strip()
+                                organization = str(item.get("company_name") or "").strip()
+                                description = str(item.get("description") or "")
+                                tags = item.get("tags") or []
+                                item_location = str(item.get("location") or "").strip()
+                                url = str(item.get("url") or "").strip()
+                                text = f"{title} {description} {' '.join(map(str, tags))}".lower()
+                                job_types = item.get("job_types") or []
+                                publication_date = None
+                                created_at = item.get("created_at")
+                                if created_at is not None:
+                                    try:
+                                        published = datetime.fromtimestamp(
+                                            float(created_at), timezone.utc
+                                        ).astimezone(LAGOS_TZ)
+                                        publication_date = published.strftime("%Y-%m-%d")
+                                    except (OverflowError, OSError, TypeError, ValueError):
+                                        logger.debug("Ignoring invalid source publication timestamp")
 
-                                # Undergraduate filter: must have intern/student/trainee signal
+                                slug = str(item.get("slug") or "").strip()
+                                if (
+                                    not title
+                                    or not organization
+                                    or not slug
+                                    or not url.startswith(("https://", "http://"))
+                                ):
+                                    continue
+
+                                internship_signal = any(
+                                    phrase in text
+                                    for phrase in ("intern", "siwes", "industrial training", "placement")
+                                )
                                 if undergraduate_only:
-                                    undergrad_signal = any(
-                                        kw in title_lower or kw in desc.lower()
-                                        for kw in ["intern", "student", "trainee", "placement", "siwes"]
-                                    )
-                                    if not undergrad_signal:
+                                    if not internship_signal:
                                         continue
-                                    # Reject graduate trainee signals without intern
-                                    grad_signal = "graduate trainee" in title_lower
-                                    if grad_signal and "intern" not in title_lower:
+                                    if "graduate trainee" in text and "intern" not in text:
                                         continue
 
-                                # Query match
-                                if q not in title_lower and not any(q in t.lower() for t in tags) and q not in desc.lower():
+                                if strict_recency and (
+                                    not publication_date
+                                    or datetime.strptime(publication_date, "%Y-%m-%d").replace(tzinfo=LAGOS_TZ)
+                                    < four_month_cutoff
+                                ):
                                     continue
-                                # Location match
-                                if loc and loc not in item_loc and not item.get("remote", False):
+                                if q and q not in text:
+                                    continue
+                                if loc and loc not in item_location.lower() and not item.get("remote", False):
+                                    continue
+                                if ind and ind not in ("all disciplines", "all") and ind not in text:
                                     continue
 
+                                category_name = (
+                                    "SIWES / Industrial Training"
+                                    if "siwes" in text or "industrial training" in text
+                                    else "Internship" if internship_signal
+                                    else "Opportunity"
+                                )
                                 ext_opp = {
-                                    "id": f"arb_{item.get('slug', item.get('id', ''))[:16]}",
+                                    "id": f"arb_{slug[:32]}",
                                     "title": title,
-                                    "organization": item.get("company_name", "Global Employer"),
-                                    "department": "Technology & Innovation",
-                                    "location": item.get("location") or "Remote",
-                                    "country": "International",
+                                    "organization": organization,
+                                    "department": None,
+                                    "location": item_location or ("Remote" if item.get("remote") else "Not specified by source"),
+                                    "country": "Not specified by source",
                                     "is_remote": item.get("remote", False),
-                                    "industry": "Computer Science and Software Engineering",
-                                    "category": "Internship",
-                                    "employment_type": "Internship",
-                                    "eligible_levels": ["Undergraduate"],
-                                    "duration": "3-6 Months",
-                                    "compensation": "Competitive",
-                                    "publication_date": "2026-09-01",
-                                    "deadline": "2027-04-30",
-                                    "url": item.get("url", "https://www.arbeitnow.com"),
-                                    "description": desc[:350] + ("..." if len(desc) > 350 else ""),
-                                    "requirements": tags[:4],
-                                    "preferred_skills": tags[:5],
-                                    "source": "Arbeitnow Verified API",
-                                    "source_type": "Verified Portal",
-                                    "verified": True,
-                                    "is_recent": True,
-                                    "discovery_metadata": _discovery_meta()
+                                    "industry": "Not specified by source",
+                                    "category": category_name,
+                                    "employment_type": ", ".join(map(str, job_types)) or (
+                                        "Internship" if internship_signal else "Not specified by source"
+                                    ),
+                                    "eligible_levels": [],
+                                    "duration": None,
+                                    "compensation": None,
+                                    "publication_date": publication_date,
+                                    "deadline": "Not provided by source",
+                                    "url": url,
+                                    "description": description[:5000],
+                                    "requirements": [],
+                                    "preferred_skills": [],
+                                    "source": "Arbeitnow",
+                                    "source_type": "External job board",
+                                    "verified": False,
+                                    "is_recent": bool(
+                                        publication_date
+                                        and datetime.strptime(publication_date, "%Y-%m-%d").replace(tzinfo=LAGOS_TZ)
+                                        >= four_month_cutoff
+                                    ),
+                                    "recency_status": (
+                                        "Publication date within four months"
+                                        if publication_date
+                                        else "Publication date not provided by source"
+                                    ),
+                                    "discovery_metadata": {
+                                        "verification_status": "Retrieved from external API; not independently verified"
+                                    }
                                 }
+                                if (
+                                    cat
+                                    and cat not in ("all categories", "all")
+                                    and cat not in ext_opp["category"].lower()
+                                    and cat not in text
+                                ):
+                                    continue
+                                if src_type_filter and src_type_filter not in ext_opp["source_type"].lower():
+                                    continue
                                 dk = dedup_key(ext_opp)
                                 if dk not in seen_keys:
                                     seen_keys.add(dk)
@@ -724,13 +674,16 @@ class OpportunityDiscoveryService:
                             except Exception as item_err:
                                 logger.debug(f"Arbeitnow item error: {item_err}")
                                 continue
-                        logger.info(f"Arbeitnow: {accepted} listings accepted after filters")
+                        logger.info(f"Arbeitnow: {accepted} source listings accepted after filters")
             except Exception as e:
-                logger.info(f"Live Arbeitnow provider unavailable: {e}")
+                logger.warning("Live Arbeitnow provider unavailable: %s", e)
 
         # Sorting
         if sort_by == "closing_soon":
-            results.sort(key=lambda x: x.get("deadline", "9999-99-99"))
+            results.sort(key=lambda x: (
+                x.get("deadline") == "Not provided by source",
+                x.get("deadline", "9999-99-99")
+            ))
         elif sort_by == "relevance" and q:
             # Score by number of query words matching title
             def relevance_score(opp: dict) -> int:

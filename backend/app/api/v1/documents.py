@@ -38,9 +38,12 @@ async def upload_document(
             detail=f"Unsupported file type '{ext}'. Allowed types: {', '.join(allowed_exts)}"
         )
 
-    content = await file.read()
+    content = await file.read(MAX_FILE_SIZE + 1)
     if len(content) > MAX_FILE_SIZE:
-        raise HTTPException(status_code=400, detail="File size exceeds maximum limit of 10MB.")
+        raise HTTPException(status_code=413, detail="File size exceeds maximum limit of 10MB.")
+    if not content:
+        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+    _validate_file_signature(ext, content)
 
     # Unique sanitized storage filename
     storage_name = f"{current_user.id}_{uuid.uuid4().hex}{ext}"
@@ -115,16 +118,38 @@ def download_document(
     )
 
 @router.post("/parse-cv")
-async def parse_cv(file: UploadFile = File(...)):
+async def parse_cv(
+    file: UploadFile = File(...),
+    current_user: DBUser = Depends(get_current_user),
+):
     filename = file.filename or "uploaded_cv"
-    contents = await file.read()
+    contents = await file.read(MAX_FILE_SIZE + 1)
+    if len(contents) > MAX_FILE_SIZE:
+        raise HTTPException(status_code=413, detail="File size exceeds maximum limit of 10MB.")
+    if not contents:
+        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
     
-    if filename.lower().endswith(".pdf"):
-        text = CVParserService.extract_text_from_pdf(contents)
-    elif filename.lower().endswith(".docx"):
-        text = CVParserService.extract_text_from_docx(contents)
-    else:
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in (".pdf", ".docx"):
         raise HTTPException(status_code=400, detail="Only .pdf and .docx documents are supported.")
+    _validate_file_signature(ext, contents)
+
+    if ext == ".pdf":
+        text = CVParserService.extract_text_from_pdf(contents)
+    else:
+        text = CVParserService.extract_text_from_docx(contents)
         
     extracted_summary = CVParserService.extract_facts(text, filename)
     return extracted_summary
+
+
+def _validate_file_signature(extension: str, content: bytes) -> None:
+    signatures = {
+        ".pdf": content.startswith(b"%PDF-"),
+        ".docx": content.startswith(b"PK\x03\x04"),
+        ".png": content.startswith(b"\x89PNG\r\n\x1a\n"),
+        ".jpg": content.startswith(b"\xff\xd8\xff"),
+        ".jpeg": content.startswith(b"\xff\xd8\xff"),
+    }
+    if not signatures.get(extension, False):
+        raise HTTPException(status_code=400, detail="File contents do not match the selected file type.")

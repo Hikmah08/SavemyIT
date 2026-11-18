@@ -32,11 +32,15 @@ class MatchingEngine:
         base_skill_ratio = (len(matching_skills) / len(req_skills_lower)) if req_skills_lower else 0.875
         skills_score = base_skill_ratio * 40.0
         
-        edu_score = 20.0
-        education_fit = "Strong alignment with student/internship academic requirements"
-        if not profile.education:
+        if opportunity.eligible_levels and profile.education:
+            edu_score = 20.0
+            education_fit = "Profile education is listed; confirm the source eligibility criteria."
+        elif not opportunity.eligible_levels:
+            edu_score = 10.0
+            education_fit = "Eligibility information was not provided by the source."
+        else:
             edu_score = 5.0
-            education_fit = "Missing formal education details on profile"
+            education_fit = "Required education details are missing from the profile."
             
         # Location preferences check
         prefs = profile.preferences

@@ -16,17 +16,23 @@ def _to_opp_schema(opp) -> Opportunity:
         organization=opp.organization,
         department=opp.department,
         location=opp.location,
+        country=opp.country or "Not specified by source",
         is_remote=opp.is_remote,
         industry=opp.industry,
+        category=opp.category or "Opportunity",
         employment_type=opp.employment_type,
         duration=opp.duration,
         compensation=opp.compensation,
+        publication_date=opp.publication_date,
         deadline=opp.deadline,
         url=opp.url,
         description=opp.description,
         requirements=json.loads(opp.requirements_data or "[]"),
         preferred_skills=json.loads(opp.preferred_skills_data or "[]"),
+        eligible_levels=json.loads(opp.eligible_levels_data or "[]"),
         source=opp.source,
+        source_type=opp.source_type or "External job board",
+        verified=opp.verified,
         status=opp.status,
         created_at=opp.created_at
     )
@@ -38,15 +44,9 @@ def get_opportunity_match(
     db: Session = Depends(get_db)
 ):
     opp_schema = None
-    opp = repo.get_opportunity(db, opportunity_id)
+    opp = repo.get_public_opportunity(db, opportunity_id)
     if opp:
         opp_schema = _to_opp_schema(opp)
-    else:
-        from app.services.opportunity_discovery import NIGERIA_AND_GLOBAL_FEEDS
-        target = next((item for item in NIGERIA_AND_GLOBAL_FEEDS if item["id"] == opportunity_id), None)
-        if target:
-            opp_schema = Opportunity(**target)
-
     if not opp_schema:
         raise HTTPException(status_code=404, detail="Opportunity not found")
         

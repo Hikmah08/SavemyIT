@@ -37,7 +37,6 @@ import {
   fetchCurrentUser,
   signInUser,
   registerUser,
-  verifyEmail,
   requestPasswordReset,
   confirmPasswordReset,
   signOutUser,
@@ -85,15 +84,13 @@ const DISCIPLINES = [
 
 export default function SavemyITApp() {
   const [user, setUser] = useState<any>(null);
-  const [authView, setAuthView] = useState<"login" | "register" | "verify" | "forgot" | "reset">("login");
+  const [authView, setAuthView] = useState<"login" | "register" | "forgot" | "reset">("login");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authFullName, setAuthFullName] = useState("");
   const [authDisplayName, setAuthDisplayName] = useState("");
   const [authUsername, setAuthUsername] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [verifyTokenInput, setVerifyTokenInput] = useState("");
-  const [devVerifyLink, setDevVerifyLink] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(false);
   const [resetTokenInput, setResetTokenInput] = useState("");
@@ -136,7 +133,7 @@ export default function SavemyITApp() {
   // Form creation helpers
   const [newEduInst, setNewEduInst] = useState("");
   const [newEduCourse, setNewEduCourse] = useState("");
-  const [newEduYear, setNewEduYear] = useState("2026");
+  const [newEduYear, setNewEduYear] = useState("");
   const [newExpOrg, setNewExpOrg] = useState("");
   const [newExpRole, setNewExpRole] = useState("");
   const [newPrjTitle, setNewPrjTitle] = useState("");
@@ -191,14 +188,8 @@ export default function SavemyITApp() {
     }
 
     const authParams = new URLSearchParams(window.location.search);
-    const verificationToken = authParams.get("verify-email");
     const resetToken = authParams.get("reset-password");
-    if (verificationToken) {
-      setAuthView("verify");
-      setVerifyTokenInput(verificationToken);
-      setDevVerifyLink(null);
-      window.history.replaceState(null, "", "/");
-    } else if (resetToken) {
+    if (resetToken) {
       setAuthView("reset");
       setResetTokenInput(resetToken);
       window.history.replaceState(null, "", "/");
@@ -314,23 +305,10 @@ export default function SavemyITApp() {
         display_name: authDisplayName || authFullName,
         username: authUsername || undefined
       });
-      setDevVerifyLink(reg.dev_verification_link || null);
-      setVerifyTokenInput(reg.dev_token || "");
-      setAuthView("verify");
-      showToast(reg.dev_token
-        ? "Account created! Verify your email to activate."
-        : "Account created. Check your email for the verification link.");
-    } catch (err: any) {
-      showToast(err.message, "error");
-    }
-  };
-
-  const handleVerifyEmail = async (tokenToVerify?: string) => {
-    try {
-      const tok = tokenToVerify || verifyTokenInput;
-      const data = await verifyEmail(tok);
-      setUser(data.user);
-      showToast("Email verified! Welcome to SavemyIT.");
+      setUser(reg.user);
+      setSettingsDisplayName(reg.user.display_name || reg.user.full_name);
+      setSettingsUsername(reg.user.username || "");
+      showToast("Account created. Welcome to SavemyIT!");
       loadUserData();
     } catch (err: any) {
       showToast(err.message, "error");
@@ -504,9 +482,7 @@ export default function SavemyITApp() {
       id: `edu_${Date.now()}`,
       institution: newEduInst,
       course: newEduCourse,
-      start_year: "2023",
-      graduation_year: newEduYear,
-      level: "Undergraduate",
+      graduation_year: newEduYear || undefined,
       is_verified: false,
       provenance: "self_reported"
     };
@@ -799,15 +775,6 @@ export default function SavemyITApp() {
               <AlertTriangle size={15} className="shrink-0 mt-0.5 text-red-600" />
               <div className="flex-1">
                 <p>{authError}</p>
-                {authError.toLowerCase().includes("verify") && (
-                  <button
-                    type="button"
-                    onClick={() => setAuthView("verify")}
-                    className="text-red-800 underline font-semibold mt-1 block"
-                  >
-                    Go to email verification →
-                  </button>
-                )}
               </div>
             </div>
           )}
@@ -960,7 +927,7 @@ export default function SavemyITApp() {
                 type="submit"
                 className="w-full bg-[#159B78] hover:bg-[#138768] text-white py-2.5 rounded-lg text-sm font-semibold transition shadow-sm"
               >
-                Register Account & Verify
+                Create Account
               </button>
 
               <div className="text-center pt-2">
@@ -973,29 +940,6 @@ export default function SavemyITApp() {
                 </button>
               </div>
             </form>
-          )}
-
-          {authView === "verify" && (
-            <div className="space-y-4">
-              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2 text-xs text-emerald-900">
-                <p className="font-bold">
-                  {devVerifyLink ? "Confirmation Email Dispatched (Dev Preview):" : "Check your email"}
-                </p>
-                <p className="text-gray-600">
-                  {devVerifyLink
-                    ? "Activate and sign into your workspace directly:"
-                    : "Open the verification link sent to your email to activate your account."}
-                </p>
-                {verifyTokenInput && (
-                  <button
-                    onClick={() => handleVerifyEmail(verifyTokenInput)}
-                    className="w-full bg-[#159B78] hover:bg-[#138768] text-white py-2 rounded-lg font-semibold transition"
-                  >
-                    Verify Email & Open Dashboard →
-                  </button>
-                )}
-              </div>
-            </div>
           )}
 
           {authView === "forgot" && (

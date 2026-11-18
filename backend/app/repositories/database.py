@@ -1,7 +1,5 @@
 import uuid
 import json
-import secrets
-from datetime import datetime, timezone, timedelta
 from sqlalchemy.orm import Session
 from app.models.db_models import (
     DBUser, DBProfile, DBDocument, DBOpportunity, DBApplication, DBApprovalRecord, init_db
@@ -34,11 +32,7 @@ class MultiUserRepository:
     def create_user(
         self, db: Session, email: str, password: str, full_name: str,
         display_name: str = None, username: str = None
-    ) -> tuple[DBUser, str]:
-        # Generate secure email verification token
-        verify_token = secrets.token_urlsafe(32)
-        token_expires = datetime.now(timezone.utc) + timedelta(hours=24)
-        
+    ) -> DBUser:
         user = DBUser(
             id=f"usr_{uuid.uuid4().hex[:12]}",
             email=email.lower(),
@@ -46,10 +40,7 @@ class MultiUserRepository:
             hashed_password=hash_password(password),
             full_name=full_name,
             display_name=display_name or full_name,
-            is_active=True,
-            is_verified=False,
-            verification_token=verify_token,
-            verification_token_expires=token_expires
+            is_active=True
         )
         db.add(user)
         db.commit()
@@ -59,7 +50,7 @@ class MultiUserRepository:
         profile = DBProfile(
             id=f"prf_{uuid.uuid4().hex[:12]}",
             user_id=user.id,
-            headline="Aspiring Professional & Student",
+            headline=None,
             education_data=json.dumps([]),
             skills_data=json.dumps([]),
             experience_data=json.dumps([]),
@@ -67,47 +58,12 @@ class MultiUserRepository:
             certifications_data=json.dumps([]),
             achievements_data=json.dumps([]),
             links_data=json.dumps([]),
-            preferences_data=json.dumps({
-                "locations": [
-                    {"country": "United Kingdom", "region": "Greater London", "city": "London"}
-                ],
-                "preferred_countries": ["United Kingdom"],
-                "preferred_regions": ["Greater London"],
-                "preferred_cities": ["London"],
-                "allow_remote": True,
-                "allow_hybrid": True,
-                "allow_onsite": True,
-                "willing_to_relocate": True,
-                "open_to_international": False,
-                "preferred_industries": ["Technology", "FinTech", "AI & Robotics"],
-                "preferred_roles": ["Software Engineering Intern"],
-                "preferred_duration": "Summer (10-12 weeks)",
-                "availability_start": "2025-06-01",
-                "compensation_preference": "paid_only"
-            }),
+            preferences_data=json.dumps({}),
             onboarding_completed=False,
             onboarding_step=1
         )
         db.add(profile)
         db.commit()
-        return user, verify_token
-
-    def verify_user_email(self, db: Session, token: str) -> DBUser | None:
-        user = db.query(DBUser).filter(DBUser.verification_token == token).first()
-        if not user:
-            return None
-        if user.verification_token_expires:
-            exp = user.verification_token_expires
-            if exp.tzinfo is None:
-                exp = exp.replace(tzinfo=timezone.utc)
-            if exp < datetime.now(timezone.utc):
-                return None
-            
-        user.is_verified = True
-        user.verification_token = None
-        user.verification_token_expires = None
-        db.commit()
-        db.refresh(user)
         return user
 
     def update_user_account(self, db: Session, user_id: str, updates: UserUpdate) -> DBUser:
@@ -257,85 +213,61 @@ class MultiUserRepository:
         return db.query(DBDocument).filter(DBDocument.id == doc_id, DBDocument.user_id == user_id).first()
 
     # Opportunities
-    def seed_opportunities_if_empty(self, db: Session):
-        count = db.query(DBOpportunity).count()
-        if count == 0:
-            sample_opps = [
-                DBOpportunity(
-                    id="opp-001",
-                    title="Software Engineering Intern - Cloud Platforms",
-                    organization="AeroTech Solutions",
-                    department="Infrastructure Engineering",
-                    location="London, UK",
-                    is_remote=False,
-                    industry="Technology",
-                    employment_type="Internship",
-                    duration="12 Weeks (Summer 2025)",
-                    compensation="£32,000 pro rata",
-                    deadline="2025-04-15",
-                    url="https://careers.aerotech.example/internships/swe-2025",
-                    description="Join our Core Cloud Platforms engineering team building scalable microservices and real-time observability pipelines.",
-                    requirements_data=json.dumps([
-                        "Currently pursuing degree in Computer Science, Software Engineering or related discipline",
-                        "Strong foundation in Python or Go",
-                        "Understanding of REST APIs and web architecture"
-                    ]),
-                    preferred_skills_data=json.dumps(["Python", "FastAPI", "Docker", "REST APIs", "SQL"]),
-                    source="Curated Sample"
-                ),
-                DBOpportunity(
-                    id="opp-002",
-                    title="Full-Stack Developer Intern",
-                    organization="FinEdge Global",
-                    department="Digital Banking",
-                    location="London, UK",
-                    is_remote=True,
-                    industry="FinTech",
-                    employment_type="Internship",
-                    duration="10 Weeks (Summer 2025)",
-                    compensation="£34,000 pro rata",
-                    deadline="2025-04-30",
-                    url="https://finedge.example/careers/fullstack-intern",
-                    description="Help design and build our next-generation customer onboarding workflows using React, TypeScript, and Python services.",
-                    requirements_data=json.dumps([
-                        "Penultimate or final-year university student in STEM",
-                        "Hands-on experience with modern JavaScript/TypeScript and React"
-                    ]),
-                    preferred_skills_data=json.dumps(["TypeScript", "React", "Next.js", "Python", "Tailwind CSS"]),
-                    source="Curated Sample"
-                ),
-                DBOpportunity(
-                    id="opp-003",
-                    title="Machine Learning & AI Research Intern",
-                    organization="Cognitive Nexus Labs",
-                    department="Applied AI Research",
-                    location="Cambridge, UK",
-                    is_remote=False,
-                    industry="AI & Robotics",
-                    employment_type="Internship",
-                    duration="3 Months",
-                    compensation="£35,000 pro rata",
-                    deadline="2025-05-10",
-                    url="https://cognitivenexus.example/careers/intern-ai",
-                    description="Collaborate on LLM benchmark evaluations, synthetic data pipelines, and agent decision verification frameworks.",
-                    requirements_data=json.dumps([
-                        "Strong mathematical foundation and Python proficiency",
-                        "Experience with NLP or Large Language Models"
-                    ]),
-                    preferred_skills_data=json.dumps(["Python", "PyTorch", "Applied AI", "Git"]),
-                    source="Curated Sample"
-                )
-            ]
-            for opp in sample_opps:
-                db.add(opp)
-            db.commit()
-
     def get_opportunities(self, db: Session) -> list[DBOpportunity]:
-        self.seed_opportunities_if_empty(db)
-        return db.query(DBOpportunity).all()
+        return (
+            db.query(DBOpportunity)
+            .filter(DBOpportunity.source == "Arbeitnow")
+            .filter(~DBOpportunity.url.like("%.example/%"))
+            .all()
+        )
+
+    def get_public_opportunity(self, db: Session, opp_id: str) -> DBOpportunity | None:
+        return (
+            db.query(DBOpportunity)
+            .filter(
+                DBOpportunity.id == opp_id,
+                DBOpportunity.source == "Arbeitnow",
+                ~DBOpportunity.url.like("%.example/%"),
+            )
+            .first()
+        )
 
     def get_opportunity(self, db: Session, opp_id: str) -> DBOpportunity | None:
         return db.query(DBOpportunity).filter(DBOpportunity.id == opp_id).first()
+
+    def upsert_discovered_opportunities(self, db: Session, items: list[dict]) -> None:
+        for item in items:
+            opportunity = self.get_opportunity(db, item["id"])
+            values = {
+                "title": item["title"],
+                "organization": item["organization"],
+                "department": item.get("department"),
+                "location": item.get("location") or "Not specified by source",
+                "country": item.get("country") or "Not specified by source",
+                "is_remote": item.get("is_remote", False),
+                "industry": item.get("industry") or "Not specified by source",
+                "category": item.get("category") or "Opportunity",
+                "employment_type": item.get("employment_type") or "Not specified by source",
+                "duration": item.get("duration"),
+                "compensation": item.get("compensation"),
+                "deadline": item.get("deadline") or "",
+                "publication_date": item.get("publication_date"),
+                "url": item["url"],
+                "description": item.get("description") or "",
+                "requirements_data": json.dumps(item.get("requirements") or []),
+                "preferred_skills_data": json.dumps(item.get("preferred_skills") or []),
+                "eligible_levels_data": json.dumps(item.get("eligible_levels") or []),
+                "source": item.get("source") or "External source (unverified)",
+                "source_type": item.get("source_type") or "External job board",
+                "verified": bool(item.get("verified", False)),
+            }
+            if opportunity is None:
+                opportunity = DBOpportunity(id=item["id"], status="active", **values)
+                db.add(opportunity)
+            else:
+                for name, value in values.items():
+                    setattr(opportunity, name, value)
+        db.commit()
 
     # Applications
     def get_user_applications(self, db: Session, user_id: str) -> list[DBApplication]:

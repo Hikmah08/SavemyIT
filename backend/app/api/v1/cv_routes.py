@@ -44,15 +44,11 @@ def tailor_cv(
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found")
 
-    from app.services.opportunity_discovery import NIGERIA_AND_GLOBAL_FEEDS
-    opp = next((o for o in NIGERIA_AND_GLOBAL_FEEDS if o["id"] == opportunity_id), None)
-    if not opp:
-        db_opp = repo.get_opportunity(db, opportunity_id)
-        if db_opp:
-            from app.api.v1.opportunities import _to_schema
-            opp = _to_schema(db_opp).model_dump()
-    if not opp:
+    db_opp = repo.get_public_opportunity(db, opportunity_id)
+    if not db_opp:
         raise HTTPException(status_code=404, detail="Target opportunity not found")
+    from app.api.v1.opportunities import _to_schema
+    opp = _to_schema(db_opp).model_dump()
 
     return AIService.tailor_cv_for_opportunity(profile.model_dump(), opp)
 

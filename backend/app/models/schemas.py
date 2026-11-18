@@ -22,9 +22,6 @@ class PasswordResetConfirm(BaseModel):
     token: str
     new_password: str = Field(..., min_length=8)
 
-class VerifyEmailRequest(BaseModel):
-    token: str
-
 class UserUpdate(BaseModel):
     display_name: Optional[str] = None
     username: Optional[str] = None
@@ -38,7 +35,6 @@ class UserOut(BaseModel):
     display_name: Optional[str] = None
     username: Optional[str] = None
     is_active: bool
-    is_verified: bool
     avatar_url: Optional[str] = None
     created_at: datetime
 
@@ -116,20 +112,20 @@ class SkillUpdate(BaseModel):
 class EducationRecord(BaseModel):
     id: str
     institution: str
-    institution_type: str = "University"
-    country: Optional[str] = "Nigeria"
+    institution_type: Optional[str] = None
+    country: Optional[str] = None
     region: Optional[str] = None
     city: Optional[str] = None
     faculty: Optional[str] = None
     department: Optional[str] = None
     course: str
-    degree_type: str = "BSc"
-    level: str = "Undergraduate (Penultimate)"
+    degree_type: Optional[str] = None
+    level: Optional[str] = None
     matriculation_year: Optional[str] = None
-    start_year: str = "2022"
-    graduation_year: str = "2026"
-    gpa: Optional[str] = "4.5 / 5.0"
-    grading_scale: Optional[str] = "5.0"
+    start_year: Optional[str] = None
+    graduation_year: Optional[str] = None
+    gpa: Optional[str] = None
+    grading_scale: Optional[str] = None
     academic_achievements: list[str] = []
     modules: list[str] = []
     evidence_document_id: Optional[str] = None
@@ -359,25 +355,25 @@ class Opportunity(BaseModel):
     organization: str
     department: Optional[str] = None
     location: str
-    country: str = "Nigeria"
+    country: str = "Not specified by source"
     is_remote: bool = False
-    industry: str
-    category: str = "Internship"  # Internship, Graduate Trainee, Scholarship, Fellowship, Research, SIWES
-    employment_type: str = "Internship"
+    industry: str = "Not specified by source"
+    category: str = "Opportunity"
+    employment_type: str = "Not specified by source"
     duration: Optional[str] = None
     compensation: Optional[str] = None
     publication_date: Optional[str] = None  # Format: YYYY-MM-DD
-    deadline: str
+    deadline: str = "Not provided by source"
     url: str
     description: str
     requirements: list[str] = []
     preferred_skills: list[str] = []
-    source: str = "Verified Feed"
-    source_type: str = "Official Employer"
+    source: str = "External source (unverified)"
+    source_type: str = "External job board"
     eligible_levels: list[str] = []
     discovery_metadata: Optional[dict] = None
     status: str = "active"
-    verified: bool = True
+    verified: bool = False
     discovered_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 

@@ -73,17 +73,12 @@ def prepare_form_mapping(
         raise HTTPException(status_code=404, detail="Profile not found")
         
     opp_dict = None
-    opp = repo.get_opportunity(db, opportunity_id)
+    opp = repo.get_public_opportunity(db, opportunity_id)
     if opp:
         from app.api.v1.opportunities import _to_schema as _to_opp_schema
         opp_schema = _to_opp_schema(opp)
     else:
-        from app.services.opportunity_discovery import NIGERIA_AND_GLOBAL_FEEDS
-        target = next((item for item in NIGERIA_AND_GLOBAL_FEEDS if item["id"] == opportunity_id), None)
-        if not target:
-            raise HTTPException(status_code=404, detail="Opportunity not found")
-        from app.models.schemas import Opportunity
-        opp_schema = Opportunity(**target)
+        raise HTTPException(status_code=404, detail="Opportunity not found")
         
     return FormPreparationService.prepare_application_form(profile, opp_schema)
 

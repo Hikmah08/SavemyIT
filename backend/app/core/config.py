@@ -29,16 +29,12 @@ class Settings(BaseSettings):
     FRONTEND_URL: str = "http://localhost:3000"
     BACKEND_PUBLIC_URL: str = "http://localhost:8000"
 
-    # Optional LLM
-    OPENAI_API_KEY: str | None = None
-    GEMINI_API_KEY: str | None = None
-
-    # Email / SMTP
+    # Optional SMTP for password reset only
     SMTP_HOST: str | None = None
     SMTP_PORT: int = 587
     SMTP_USERNAME: str | None = None
     SMTP_PASSWORD: str | None = None
-    SMTP_FROM_EMAIL: str = "noreply@savemyit.app"
+    SMTP_FROM_EMAIL: str | None = None
     SMTP_FROM_NAME: str = "SavemyIT"
 
     # Private S3-compatible document storage (for example, Cloudflare R2)

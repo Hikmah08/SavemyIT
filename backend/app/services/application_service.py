@@ -2,43 +2,16 @@ import json
 import uuid
 from typing import Any
 from sqlalchemy.orm import Session
-from app.models.db_models import DBApplication, DBOpportunity
+from app.models.db_models import DBApplication
 from app.repositories.database import repo
 from app.services.approval_service import ApprovalSafetyService
 
 class ApplicationService:
     @staticmethod
     def create_application_from_opportunity(db: Session, opp_id: str, user_id: str) -> DBApplication:
-        opp = repo.get_opportunity(db, opp_id)
+        opp = repo.get_public_opportunity(db, opp_id)
         if not opp:
-            # Check curated feed and auto-import the opportunity into DB on first application
-            from app.services.opportunity_discovery import NIGERIA_AND_GLOBAL_FEEDS
-            feed_item = next((item for item in NIGERIA_AND_GLOBAL_FEEDS if item["id"] == opp_id), None)
-            if feed_item:
-                opp = DBOpportunity(
-                    id=feed_item["id"],
-                    title=feed_item["title"],
-                    organization=feed_item["organization"],
-                    department=feed_item.get("department"),
-                    location=feed_item["location"],
-                    is_remote=feed_item.get("is_remote", False),
-                    industry=feed_item["industry"],
-                    employment_type=feed_item.get("employment_type", "Internship"),
-                    duration=feed_item.get("duration"),
-                    compensation=feed_item.get("compensation"),
-                    deadline=feed_item["deadline"],
-                    url=feed_item["url"],
-                    description=feed_item["description"],
-                    requirements_data=json.dumps(feed_item.get("requirements", [])),
-                    preferred_skills_data=json.dumps(feed_item.get("preferred_skills", [])),
-                    source=feed_item.get("source", "Verified Feed"),
-                    status="active"
-                )
-                db.add(opp)
-                db.commit()
-                db.refresh(opp)
-            else:
-                raise ValueError(f"Opportunity {opp_id} not found.")
+            raise ValueError(f"Opportunity {opp_id} not found.")
             
         profile = repo.get_full_profile(db, user_id)
         if not profile:
@@ -46,37 +19,49 @@ class ApplicationService:
             
         app_id = f"app_{uuid.uuid4().hex[:12]}"
         
-        # Prepare tailored draft
-        edu_str = profile.education[0].institution if profile.education else "University"
-        skills_str = ", ".join(profile.skills[:4]) if profile.skills else "software engineering"
-        
+        profile_facts = []
+        if profile.education:
+            education = profile.education[0]
+            education_details = " at ".join(
+                value for value in (education.course, education.institution) if value
+            )
+            if education_details:
+                profile_facts.append(f"Profile-listed education: {education_details}.")
+        if profile.skills:
+            profile_facts.append(f"Profile-listed skills: {', '.join(profile.skills[:4])}.")
+        if not profile_facts:
+            profile_facts.append(
+                "[Add accurate details about your education, skills, projects, and experience before approval.]"
+            )
+
         cover_letter = (
             f"Dear Hiring Team at {opp.organization},\n\n"
-            f"I am writing to express my strong enthusiasm for the {opp.title} position. "
-            f"As a student at {edu_str} with hands-on proficiency in {skills_str}, "
-            f"I have developed both academic depth and practical skills.\n\n"
-            f"In my technical projects, I have learned the importance of scalable design, robust testing, and collaborative problem-solving. "
-            f"{opp.organization}'s work in {opp.industry} is exceptionally motivating to me.\n\n"
-            f"I would welcome the opportunity to discuss how my background aligns with your team's goals.\n\n"
+            f"I am applying for the {opp.title} position.\n\n"
+            f"{' '.join(profile_facts)}\n\n"
+            f"[Add your personal reason for applying and any relevant examples before approval.]\n\n"
             f"Sincerely,\n{profile.full_name}"
         )
         
         answers = [
             {
                 "question": f"Why are you interested in joining {opp.organization}?",
-                "answer": f"I admire {opp.organization}'s engineering culture and focus on high-impact technology in {opp.industry}."
+                "answer": f"[Add your personal reason for applying to {opp.title} at {opp.organization}.]"
             },
             {
                 "question": "What relevant technical experience do you bring to this role?",
-                "answer": f"I have practical experience building web applications and backend APIs using {skills_str}."
+                "answer": "[Add a specific, accurate example from your experience or projects before approval.]"
             }
         ]
         
         req_skills = json.loads(opp.preferred_skills_data or "[]")
-        cv_recommendations = [
-            f"Tailor CV bullet points to emphasize relevant technologies: {', '.join(req_skills)}.",
-            f"Ensure your experience section highlights projects matching {opp.department or opp.industry} objectives."
-        ]
+        if req_skills:
+            cv_recommendations = [
+                f"Highlight only profile-listed skills that match source tags: {', '.join(req_skills)}."
+            ]
+        else:
+            cv_recommendations = [
+                "Review the original listing and include only skills and experience you can substantiate."
+            ]
         
         new_app = DBApplication(
             id=app_id,

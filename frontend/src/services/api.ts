@@ -44,19 +44,6 @@ export async function registerUser(payload: any) {
     const err = await res.json();
     throw new Error(err.detail || "Registration failed");
   }
-  return res.json();
-}
-
-export async function verifyEmail(token: string) {
-  const res = await apiFetch(`${API_BASE}/auth/verify-email`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token }),
-  });
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.detail || "Verification failed");
-  }
   const data = await res.json();
   if (data.access_token) {
     setAuthToken(data.access_token);
@@ -354,6 +341,7 @@ export async function uploadCVFile(file: File) {
   formData.append("file", file);
   const res = await apiFetch(`${API_BASE}/documents/parse-cv`, {
     method: "POST",
+    headers: { ...authHeaders() },
     body: formData,
   });
   if (!res.ok) throw new Error("Failed to parse CV");

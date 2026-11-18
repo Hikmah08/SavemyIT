@@ -2,6 +2,8 @@ import os
 import sys
 import pytest
 import uuid
+import json
+from datetime import datetime, timezone
 
 # Ensure backend root is on sys.path
 backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -10,8 +12,93 @@ if backend_dir not in sys.path:
 
 from fastapi.testclient import TestClient
 from app.main import app
+from app.models.db_models import DBOpportunity, SessionLocal
 
 client = TestClient(app)
+
+@pytest.fixture(autouse=True)
+def mock_opportunity_provider(monkeypatch):
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {
+                "data": [{
+                    "slug": "test-siwes",
+                    "title": "SIWES internship - test fixture",
+                    "company_name": "Test Employer",
+                    "description": "A test-only SIWES internship listing for students.",
+                    "remote": False,
+                    "url": "https://example.test/jobs/test-siwes",
+                    "tags": ["SIWES"],
+                    "job_types": ["internship"],
+                    "location": "Test location",
+                    "created_at": int(datetime.now(timezone.utc).timestamp()),
+                }]
+            }
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return None
+
+        async def get(self, url):
+            return FakeResponse()
+
+    monkeypatch.setattr("app.services.opportunity_discovery.httpx.AsyncClient", FakeAsyncClient)
+
+
+def _ensure_test_opportunity(opp_id: str, preferred_skills: list[str] | None = None):
+    db = SessionLocal()
+    try:
+        existing = db.query(DBOpportunity).filter(DBOpportunity.id == opp_id).first()
+        if existing:
+            existing.title = "Test Internship"
+            existing.organization = "Test Employer"
+            existing.location = "Test location"
+            existing.country = "Not specified by source"
+            existing.industry = "Test category"
+            existing.category = "Internship"
+            existing.employment_type = "Internship"
+            existing.deadline = "Not provided by source"
+            existing.url = f"https://jobs.arbeitnow.test/jobs/{opp_id}"
+            existing.description = "Test fixture only; not a real opportunity."
+            existing.preferred_skills_data = json.dumps(preferred_skills or [])
+            existing.eligible_levels_data = "[]"
+            existing.source = "Arbeitnow"
+            existing.source_type = "External job board"
+            existing.verified = False
+            db.commit()
+            return
+        db.add(DBOpportunity(
+            id=opp_id,
+            title="Test Internship",
+            organization="Test Employer",
+            location="Test location",
+            country="Not specified by source",
+            industry="Test category",
+            category="Internship",
+            employment_type="Internship",
+            deadline="Not provided by source",
+            url=f"https://jobs.arbeitnow.test/jobs/{opp_id}",
+            description="Test fixture only; not a real opportunity.",
+            requirements_data="[]",
+            preferred_skills_data=json.dumps(preferred_skills or []),
+            eligible_levels_data="[]",
+            source="Arbeitnow",
+            source_type="External job board",
+            verified=False,
+        ))
+        db.commit()
+    finally:
+        db.close()
+
 
 def test_health_check():
     res = client.get("/api/v1/health")
@@ -23,7 +110,25 @@ def test_root_health_check():
     assert res.status_code == 200
     assert res.json()["status"] == "healthy"
 
-def test_registration_and_email_verification_flow():
+def test_profile_generation_does_not_invent_qualifications_or_experience():
+    from app.models.schemas import EducationRecord
+    from app.services.ai_service import AIService
+
+    education = EducationRecord(id="edu_test", institution="Example College", course="Computing")
+    summary = AIService.generate_professional_summary({"education": [education.model_dump()]})["summary"]
+    answer = AIService.generate_question_response(
+        "Describe your leadership experience",
+        {"education": [], "skills": []},
+        {"organization": "Example Org", "title": "Intern"},
+    )["suggested_answer"]
+
+    assert education.gpa is None
+    assert education.graduation_year is None
+    assert "Computing at Example College" in summary
+    assert "4.5 / 5.0" not in summary
+    assert "Add a real leadership example" in answer
+
+def test_registration_and_login_do_not_require_email_verification():
     suffix = uuid.uuid4().hex[:6]
     email = f"student_{suffix}@savemyit.com"
     username = f"student_{suffix}"
@@ -38,10 +143,8 @@ def test_registration_and_email_verification_flow():
     })
     assert reg_res.status_code == 200
     reg_data = reg_res.json()
-    assert reg_data["user"]["is_verified"] is False
     assert reg_data["user"]["display_name"] == "Ada"
-    verify_token = reg_data["dev_token"]
-    assert verify_token is not None
+    assert reg_data["access_token"]
 
     # 2. Reject duplicate email & duplicate username
     dup_res = client.post("/api/v1/auth/register", json={
@@ -52,14 +155,11 @@ def test_registration_and_email_verification_flow():
     })
     assert dup_res.status_code == 400
 
-    # 3. Verify Email -> auto-activates and creates session
-    verify_res = client.post("/api/v1/auth/verify-email", json={"token": verify_token})
-    assert verify_res.status_code == 200
-    v_data = verify_res.json()
-    assert v_data["user"]["is_verified"] is True
-    assert "access_token" in v_data
+    # 3. The removed verification endpoint cannot gate registration or login.
+    verify_res = client.post("/api/v1/auth/verify-email", json={"token": "legacy-token"})
+    assert verify_res.status_code == 404
 
-    # 4. Sign in with username instead of email
+    # 4. Sign in with username instead of email.
     login_user_res = client.post("/api/v1/auth/sign-in", json={
         "email_or_username": username,
         "password": "SecurePassword123!"
@@ -140,11 +240,13 @@ def test_opportunity_discovery_and_matching():
     token = login_res.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
-    # Query opportunities
-    res_opps = client.get("/api/v1/opportunities?include_live=false")
+    # Query a source-mocked listing and verify it is matchable.
+    res_opps = client.get("/api/v1/opportunities")
     assert res_opps.status_code == 200
     opps = res_opps.json()
-    assert len(opps) >= 3
+    assert len(opps) == 1
+    assert opps[0]["verified"] is False
+    assert opps[0]["deadline"] == "Not provided by source"
 
     # Match evaluation
     first_opp_id = opps[0]["id"]
@@ -170,8 +272,12 @@ def test_approval_and_tamper_invalidation_invariant():
     headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
 
     # Create app
+    _ensure_test_opportunity("opp-001")
     app_res = client.post("/api/v1/applications/from-opportunity/opp-001", headers=headers)
     assert app_res.status_code == 200
+    assert "practical experience" not in app_res.json()["cover_letter"].lower()
+    assert "add your personal reason" in app_res.json()["cover_letter"].lower()
+    assert "add a specific, accurate example" in app_res.json()["answers"][1]["answer"].lower()
     app_id = app_res.json()["id"]
 
     # Approve
@@ -225,6 +331,7 @@ def test_form_preparation_service():
     }, headers=headers)
 
     # Get form mapping for an opportunity
+    _ensure_test_opportunity("opp-002")
     form_res = client.get("/api/v1/applications/prepare-form/opp-002", headers=headers)
     assert form_res.status_code == 200
     form_data = form_res.json()
@@ -277,6 +384,7 @@ def test_ai_cv_tailoring_service():
     assert sum_data["is_truthful"] is True
 
     # 2. Tailor CV for Opportunity (opp-ng-005 = Julius Berger SIWES — a valid undergraduate opp)
+    _ensure_test_opportunity("opp-ng-005", ["AutoCAD", "Structural Engineering"])
     tailor_res = client.post("/api/v1/cv/tailor-cv/opp-ng-005", headers=headers)
     assert tailor_res.status_code == 200
     tailor_data = tailor_res.json()
@@ -315,8 +423,6 @@ def test_login_flow_regressions_and_security():
         "password": password
     })
     assert reg_res.status_code == 200
-    verify_token = reg_res.json()["dev_token"]
-
     # 3. Wrong password returns 401
     wrong_pwd_res = client.post("/api/v1/auth/sign-in", json={
         "email_or_username": email,
@@ -325,11 +431,7 @@ def test_login_flow_regressions_and_security():
     assert wrong_pwd_res.status_code == 401
     assert "Incorrect email/username or password" in wrong_pwd_res.json()["detail"]
 
-    # 4. Verify email
-    v_res = client.post("/api/v1/auth/verify-email", json={"token": verify_token})
-    assert v_res.status_code == 200
-
-    # 5. Successful login with email
+    # 4. Successful login with email, without verification.
     login_email = client.post("/api/v1/auth/sign-in", json={
         "email_or_username": email,
         "password": password
@@ -354,8 +456,16 @@ def test_login_flow_regressions_and_security():
     assert login_username.json()["user"]["username"] == username
 
     # 8. Sign out endpoint
-    logout_res = client.post("/api/v1/auth/sign-out")
+    logout_res = client.post(
+        "/api/v1/auth/sign-out",
+        headers={"Origin": "http://localhost:3000"},
+    )
     assert logout_res.status_code == 200
+    invalidated = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {login_data['access_token']}"},
+    )
+    assert invalidated.status_code == 401
 
     # 9. Tenant isolation check: another user's token cannot read someone else's applications
     other_suffix = uuid.uuid4().hex[:6]
@@ -384,18 +494,7 @@ def test_skills_crud_and_tenant_isolation_flow():
         "full_name": "User One",
         "password": "Password123!"
     })
-    # Verify email
-    v_res = client.post("/api/v1/auth/verify-email", json={"token": "dev-token-Ada" if False else None})
-    # Login u1
-    u1_login = client.post("/api/v1/auth/sign-in", json={"email_or_username": u1_email, "password": "Password123!"})
-    # Since verification was pending, let's verify via DB or direct verify-email
-    from app.models.db_models import SessionLocal, DBUser
-    db = SessionLocal()
-    user1 = db.query(DBUser).filter(DBUser.email == u1_email).first()
-    user1.is_verified = True
-    db.commit()
-    db.close()
-    
+    # Registration is immediately usable.
     u1_login = client.post("/api/v1/auth/sign-in", json={"email_or_username": u1_email, "password": "Password123!"})
     assert u1_login.status_code == 200
     token1 = u1_login.json()["access_token"]
@@ -410,11 +509,6 @@ def test_skills_crud_and_tenant_isolation_flow():
         "full_name": "User Two",
         "password": "Password123!"
     })
-    db = SessionLocal()
-    user2 = db.query(DBUser).filter(DBUser.email == u2_email).first()
-    user2.is_verified = True
-    db.commit()
-    db.close()
     u2_login = client.post("/api/v1/auth/sign-in", json={"email_or_username": u2_email, "password": "Password123!"})
     token2 = u2_login.json()["access_token"]
     h2 = {"Authorization": f"Bearer {token2}"}
@@ -457,6 +551,7 @@ def test_skills_crud_and_tenant_isolation_flow():
     assert upd_res.json()["context_description"] == "Building FastAPI backend systems."
 
     # 5. Opportunity match calculation reflects new skill
+    _ensure_test_opportunity("opp-001", ["Python"])
     match_res = client.get("/api/v1/matches/opp-001", headers=h1)
     assert match_res.status_code == 200
     m_data = match_res.json()
@@ -475,20 +570,15 @@ def test_skills_crud_and_tenant_isolation_flow():
 # NEW ACCEPTANCE TESTS — Issues 7, 8, 9
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def _register_verified_user(email: str, username: str, full_name: str = "Test User", password: str = "Password123!") -> str:
-    """Helper: register a user, force-verify, and return Bearer token."""
-    from app.models.db_models import SessionLocal, DBUser
-    client.post("/api/v1/auth/register", json={
+def _register_user_token(email: str, username: str, full_name: str = "Test User", password: str = "Password123!") -> str:
+    """Register a user and return an authenticated Bearer token."""
+    registered = client.post("/api/v1/auth/register", json={
         "email": email,
         "username": username,
         "full_name": full_name,
         "password": password
     })
-    db = SessionLocal()
-    user = db.query(DBUser).filter(DBUser.email == email).first()
-    user.is_verified = True
-    db.commit()
-    db.close()
+    assert registered.status_code == 200, registered.text
     login = client.post("/api/v1/auth/sign-in", json={"email_or_username": email, "password": password})
     assert login.status_code == 200, f"Login failed: {login.text}"
     return login.json()["access_token"]
@@ -506,11 +596,11 @@ def test_social_profiles_consent_and_isolation():
     - Profile link can be deleted; insights are removed with it.
     """
     s = uuid.uuid4().hex[:6]
-    token = _register_verified_user(f"sp_u1_{s}@savemyit.com", f"sp_u1_{s}", "Social Profile User1")
+    token = _register_user_token(f"sp_u1_{s}@savemyit.com", f"sp_u1_{s}", "Social Profile User1")
     h = {"Authorization": f"Bearer {token}"}
 
     s2 = uuid.uuid4().hex[:6]
-    token2 = _register_verified_user(f"sp_u2_{s2}@savemyit.com", f"sp_u2_{s2}", "Social Profile User2")
+    token2 = _register_user_token(f"sp_u2_{s2}@savemyit.com", f"sp_u2_{s2}", "Social Profile User2")
     h2 = {"Authorization": f"Bearer {token2}"}
 
     # List is empty initially
@@ -638,11 +728,28 @@ def test_opportunity_source_fields():
 
 # ─── Test 15: Source Failures Don't Crash Pipeline ───────────────────────────
 
-def test_source_failures_dont_crash_pipeline():
+def test_source_failures_dont_crash_pipeline(monkeypatch):
     """
     Issue 9 — The discovery pipeline must still return results even if individual
     sources encounter errors (resilience test via normal API call).
     """
+    class FailingAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return None
+
+        async def get(self, url):
+            raise RuntimeError("test provider failure")
+
+    monkeypatch.setattr(
+        "app.services.opportunity_discovery.httpx.AsyncClient",
+        FailingAsyncClient,
+    )
     res = client.get("/api/v1/opportunities?query=engineering")
     # Should always return 200 — never a 500 due to upstream failures
     assert res.status_code == 200
@@ -657,7 +764,7 @@ def test_social_insight_provenance():
     Setting 'verified' directly must be rejected with 422.
     """
     s = uuid.uuid4().hex[:6]
-    token = _register_verified_user(f"si_u_{s}@savemyit.com", f"si_u_{s}", "Insight Tester")
+    token = _register_user_token(f"si_u_{s}@savemyit.com", f"si_u_{s}", "Insight Tester")
     h = {"Authorization": f"Bearer {token}"}
 
     # Add a social profile
@@ -689,14 +796,14 @@ def test_complete_opportunity_to_application_workflow():
     """
     Issue 9 - Full workflow: register -> update profile -> list opportunities ->
     get match -> prep form -> start application -> still accessible.
-    Uses opp-ng-005 (Julius Berger SIWES) which is a known curated undergraduate opp.
+    Uses a provider response mocked with a clearly test-only listing.
     """
     s = uuid.uuid4().hex[:6]
-    token = _register_verified_user(
+    token = _register_user_token(
         f"e2e_{s}@savemyit.com", f"e2e_{s}", "E2E Workflow User"
     )
     h = {"Authorization": f"Bearer {token}"}
-    opp_id = "opp-ng-005"  # Julius Berger SIWES - curated undergraduate opp
+    opp_id = "arb_test-siwes"
 
     # Update profile
     client.put("/api/v1/profile", headers=h, json={
@@ -713,7 +820,7 @@ def test_complete_opportunity_to_application_workflow():
         }]
     })
 
-    # List opportunities - must include our curated opp
+    # Listing a provider result persists it for matching and application workflows.
     opps_res = client.get("/api/v1/opportunities", headers=h)
     assert opps_res.status_code == 200
     opps = opps_res.json()
@@ -755,12 +862,13 @@ def test_skills_in_matching_after_add():
     for an opportunity that lists that skill.
     """
     s = uuid.uuid4().hex[:6]
-    token = _register_verified_user(
+    token = _register_user_token(
         f"sk_match_{s}@savemyit.com", f"sk_match_{s}", "Skill Match Tester"
     )
     h = {"Authorization": f"Bearer {token}"}
 
-    # Get baseline match score for opp-ng-005 (requires AutoCAD, Structural Engineering)
+    _ensure_test_opportunity("opp-ng-005", ["AutoCAD", "Structural Engineering"])
+    # Get baseline match score for a test-only opportunity.
     before = client.get("/api/v1/matches/opp-ng-005", headers=h)
     assert before.status_code == 200
     score_before = before.json()["overall_match_percentage"]
@@ -790,7 +898,7 @@ def test_profile_info_persists_across_signout_signin():
     email = f"persist_{s}@savemyit.com"
     username = f"persist_{s}"
     password = "Password123!"
-    token = _register_verified_user(email, username, "Persist Tester", password)
+    token = _register_user_token(email, username, "Persist Tester", password)
     h = {"Authorization": f"Bearer {token}"}
 
     # Save bio and a skill
@@ -821,12 +929,13 @@ def test_multi_user_application_isolation():
     """
     sA = uuid.uuid4().hex[:6]
     sB = uuid.uuid4().hex[:6]
-    tokenA = _register_verified_user(f"iso_a_{sA}@savemyit.com", f"iso_a_{sA}", "Isolation User A")
-    tokenB = _register_verified_user(f"iso_b_{sB}@savemyit.com", f"iso_b_{sB}", "Isolation User B")
+    tokenA = _register_user_token(f"iso_a_{sA}@savemyit.com", f"iso_a_{sA}", "Isolation User A")
+    tokenB = _register_user_token(f"iso_b_{sB}@savemyit.com", f"iso_b_{sB}", "Isolation User B")
     hA = {"Authorization": f"Bearer {tokenA}"}
     hB = {"Authorization": f"Bearer {tokenB}"}
 
-    # User A applies to an opportunity using the correct route
+    _ensure_test_opportunity("opp-ng-006")
+    # User A applies to a test-only opportunity using the correct route.
     app_res = client.post("/api/v1/applications/from-opportunity/opp-ng-006", headers=hA)
     assert app_res.status_code == 200
     app_id = app_res.json()["id"]
@@ -848,7 +957,7 @@ def test_social_profile_multiple_platforms():
     Each link tracks independently.
     """
     s = uuid.uuid4().hex[:6]
-    token = _register_verified_user(f"multi_sp_{s}@savemyit.com", f"multi_sp_{s}", "Multi Platform")
+    token = _register_user_token(f"multi_sp_{s}@savemyit.com", f"multi_sp_{s}", "Multi Platform")
     h = {"Authorization": f"Bearer {token}"}
 
     platforms = [
@@ -878,7 +987,7 @@ def test_social_profile_invalid_url_rejected():
     Issue 7 — Adding a social profile with a non-http URL must fail with 422.
     """
     s = uuid.uuid4().hex[:6]
-    token = _register_verified_user(f"inv_url_{s}@savemyit.com", f"inv_url_{s}", "Invalid URL Tester")
+    token = _register_user_token(f"inv_url_{s}@savemyit.com", f"inv_url_{s}", "Invalid URL Tester")
     h = {"Authorization": f"Bearer {token}"}
 
     res = client.post("/api/v1/profile/social-profiles", headers=h, json={
@@ -925,7 +1034,7 @@ def test_social_profile_consent_nonexistent_id():
     Issue 7 — Requesting consent for a non-existent social profile ID returns 404.
     """
     s = uuid.uuid4().hex[:6]
-    token = _register_verified_user(f"ghost_sp_{s}@savemyit.com", f"ghost_sp_{s}", "Ghost Profile")
+    token = _register_user_token(f"ghost_sp_{s}@savemyit.com", f"ghost_sp_{s}", "Ghost Profile")
     h = {"Authorization": f"Bearer {token}"}
 
     res = client.post("/api/v1/profile/social-profiles/nonexistent-id-xyz/consent", headers=h)
@@ -935,12 +1044,9 @@ def test_social_profile_consent_nonexistent_id():
 # ─── Test 26: Opportunity Matching — All Active Feed Items Return Match ────────
 
 def test_all_feed_items_return_match():
-    """
-    Issue 9 — Every item from the opportunity feed must be resolvable by the
-    match engine (no 404 for curated feed entries).
-    """
+    """Every source-backed listing returned by discovery must be matchable."""
     s = uuid.uuid4().hex[:6]
-    token = _register_verified_user(f"feed_match_{s}@savemyit.com", f"feed_match_{s}", "Feed Match")
+    token = _register_user_token(f"feed_match_{s}@savemyit.com", f"feed_match_{s}", "Feed Match")
     h = {"Authorization": f"Bearer {token}"}
 
     opps = client.get("/api/v1/opportunities").json()
@@ -962,7 +1068,7 @@ def test_social_profiles_survive_profile_update():
     Issue 7 — Updating other profile fields (bio, skills) must not wipe social profiles.
     """
     s = uuid.uuid4().hex[:6]
-    token = _register_verified_user(f"sp_persist_{s}@savemyit.com", f"sp_persist_{s}", "SP Persist")
+    token = _register_user_token(f"sp_persist_{s}@savemyit.com", f"sp_persist_{s}", "SP Persist")
     h = {"Authorization": f"Bearer {token}"}
 
     # Add a social profile
@@ -983,19 +1089,20 @@ def test_social_profiles_survive_profile_update():
     assert sp_id in ids, "Social profile was incorrectly wiped after profile update"
 
 
-# ─── Test 28: Opportunities — At Least 10 Undergraduate Internships Discoverable
+# ─── Test 28: Opportunities — No Unverified Listings Are Invented ─────────────
 
 def test_minimum_undergraduate_opportunities_count():
     """
-    Issue 8 — The curated feed must contain at least 10 undergraduate opportunities
-    to satisfy the product requirement for real sources.
+    The feed must use source-provided listings and must not invent eligibility
+    or verification status to meet a minimum count.
     """
     res = client.get("/api/v1/opportunities?undergraduate_only=true")
     assert res.status_code == 200
     opps = res.json()
-    assert len(opps) >= 10, (
-        f"Expected at least 10 undergraduate opportunities, got {len(opps)}"
-    )
+    assert len(opps) == 1
+    assert all(opp["source"] == "Arbeitnow" for opp in opps)
+    assert all(opp["verified"] is False for opp in opps)
+    assert all(opp["eligible_levels"] == [] for opp in opps)
 
 
 # ─── Test 29: Health Check Still Passes After All Schema Changes ───────────────
@@ -1014,12 +1121,13 @@ def test_health_check_after_schema_migrations():
 def test_cv_tailoring_with_valid_undergraduate_opp():
     """
     Issue 9 — CV tailoring must work for a valid undergraduate internship opportunity.
-    opp-ng-005 (Julius Berger SIWES) is a valid undergraduate opp.
+    A database-backed test fixture is used instead of a fabricated public listing.
     """
     s = uuid.uuid4().hex[:6]
-    token = _register_verified_user(f"cv_tailor_{s}@savemyit.com", f"cv_tailor_{s}", "CV Tailor")
+    token = _register_user_token(f"cv_tailor_{s}@savemyit.com", f"cv_tailor_{s}", "CV Tailor")
     h = {"Authorization": f"Bearer {token}"}
 
+    _ensure_test_opportunity("opp-ng-005", ["AutoCAD", "Structural Engineering"])
     client.put("/api/v1/profile", headers=h, json={
         "skills": ["AutoCAD", "Structural Engineering"],
         "education": [{

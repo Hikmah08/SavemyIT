@@ -1,11 +1,11 @@
 import secrets
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Response
 from sqlalchemy.orm import Session
 from app.models.db_models import get_db, DBUser
 from app.models.schemas import (
     UserRegister, UserLogin, UserOut, PasswordResetRequest, PasswordResetConfirm,
-    VerifyEmailRequest, UserUpdate
+    UserUpdate
 )
 from app.repositories.database import repo
 from app.core.security import verify_password, hash_password
@@ -15,14 +15,22 @@ from app.services.email_service import EmailDeliveryError, EmailNotConfigured, E
 
 router = APIRouter()
 
-@router.post("/register")
-def register(payload: UserRegister, db: Session = Depends(get_db)):
-    if settings.is_production and not EmailService.is_configured():
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Account verification email is not configured. Please try again later."
-        )
+def _set_session_cookie(response: Response, user: DBUser) -> str:
+    access_token = create_access_token(
+        data={"sub": user.id, "email": user.email, "ver": user.token_version}
+    )
+    response.set_cookie(
+        key="savemyit_session",
+        value=access_token,
+        httponly=True,
+        samesite="none" if settings.is_production else "lax",
+        secure=settings.is_production,
+        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+    )
+    return access_token
 
+@router.post("/register")
+def register(payload: UserRegister, response: Response, db: Session = Depends(get_db)):
     existing = repo.get_user_by_email(db, payload.email)
     if existing:
         raise HTTPException(
@@ -37,7 +45,7 @@ def register(payload: UserRegister, db: Session = Depends(get_db)):
                 detail="This username is already taken. Please choose another."
             )
             
-    user, verify_token = repo.create_user(
+    user = repo.create_user(
         db,
         email=payload.email,
         password=payload.password,
@@ -45,63 +53,19 @@ def register(payload: UserRegister, db: Session = Depends(get_db)):
         display_name=payload.display_name or payload.full_name,
         username=payload.username
     )
-    
-    # Dispatch verification email (captured locally in dev outbox)
-    try:
-        email_dispatch = EmailService.send_verification_email(user.email, verify_token, user.full_name)
-    except (EmailNotConfigured, EmailDeliveryError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Account verification email could not be sent. Please try again later."
-        ) from exc
+    access_token = _set_session_cookie(response, user)
 
     result = {
         "status": "success",
-        "message": "Account created! A confirmation email has been sent. Please verify your email.",
+        "message": "Account created successfully.",
         "user": {
             "id": user.id,
             "email": user.email,
             "full_name": user.full_name,
             "display_name": user.display_name,
             "username": user.username,
-            "is_verified": user.is_verified
+            "avatar_url": user.avatar_url
         },
-    }
-    if not settings.is_production:
-        result["dev_verification_link"] = email_dispatch["dev_url"]
-        result["dev_token"] = email_dispatch["token"]
-    return result
-
-@router.post("/verify-email")
-def verify_email(payload: VerifyEmailRequest, response: Response, db: Session = Depends(get_db)):
-    user = repo.verify_user_email(db, payload.token)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired verification token."
-        )
-        
-    # Auto sign-in user upon email confirmation
-    access_token = create_access_token(data={"sub": user.id, "email": user.email})
-    response.set_cookie(
-        key="savemyit_session",
-        value=access_token,
-        httponly=True,
-        samesite="none" if settings.is_production else "lax",
-        secure=settings.is_production,
-        max_age=60 * 60 * 24 * 7
-    )
-    result = {
-        "status": "success",
-        "message": "Email verified successfully! You are now logged in.",
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "full_name": user.full_name,
-            "display_name": user.display_name,
-            "username": user.username,
-            "is_verified": True
-        }
     }
     if not settings.is_production:
         result["access_token"] = access_token
@@ -121,15 +85,7 @@ def sign_in(payload: UserLogin, response: Response, db: Session = Depends(get_db
             detail="Account is deactivated."
         )
 
-    access_token = create_access_token(data={"sub": user.id, "email": user.email})
-    response.set_cookie(
-        key="savemyit_session",
-        value=access_token,
-        httponly=True,
-        samesite="none" if settings.is_production else "lax",
-        secure=settings.is_production,
-        max_age=60 * 60 * 24 * 7
-    )
+    access_token = _set_session_cookie(response, user)
 
     result = {
         "token_type": "bearer",
@@ -139,7 +95,6 @@ def sign_in(payload: UserLogin, response: Response, db: Session = Depends(get_db
             "full_name": user.full_name,
             "display_name": user.display_name or user.full_name,
             "username": user.username,
-            "is_verified": user.is_verified,
             "avatar_url": user.avatar_url
         }
     }
@@ -148,7 +103,13 @@ def sign_in(payload: UserLogin, response: Response, db: Session = Depends(get_db
     return result
 
 @router.post("/sign-out")
-def sign_out(response: Response):
+def sign_out(
+    response: Response,
+    user: DBUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    user.token_version = (user.token_version or 0) + 1
+    db.commit()
     response.delete_cookie(
         key="savemyit_session",
         httponly=True,
@@ -189,7 +150,11 @@ def request_password_reset(payload: PasswordResetRequest, db: Session = Depends(
     if settings.is_production and not EmailService.is_configured():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Password reset email is not configured. Please try again later."
+            detail=(
+                "Password reset email is not configured. Set "
+                + ", ".join(EmailService.missing_configuration())
+                + " in the backend service environment."
+            )
         )
 
     user = repo.get_user_by_email(db, payload.email)
@@ -201,9 +166,15 @@ def request_password_reset(payload: PasswordResetRequest, db: Session = Depends(
         try:
             email_dispatch = EmailService.send_password_reset_email(payload.email, token)
         except (EmailNotConfigured, EmailDeliveryError) as exc:
+            user.password_reset_token = None
+            user.password_reset_expires = None
+            db.commit()
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Password reset email could not be sent. Please try again later."
+                detail=(
+                    "Password reset email could not be sent. Check the SMTP configuration "
+                    "in the backend service environment and try again."
+                )
             ) from exc
     else:
         email_dispatch = {}
