@@ -96,3 +96,24 @@ def read_document(key: str) -> bytes:
 
     with open(_local_path(key), "rb") as file:
         return file.read()
+
+
+def generate_presigned_download_url(key: str, expires_in: int = 900) -> str:
+    """
+    Generates a secure presigned download URL for Backblaze B2 / S3 storage.
+    Defaults to 900 seconds (15 minutes) validity.
+    """
+    values = _configured_s3_values()
+    if not values:
+        raise DocumentStorageUnavailable("Private document storage is not configured.")
+
+    _, bucket, _, _ = values
+    try:
+        url = _s3_client().generate_presigned_url(
+            "get_object",
+            Params={"Bucket": bucket, "Key": key},
+            ExpiresIn=expires_in,
+        )
+        return url
+    except (BotoCoreError, ClientError) as exc:
+        raise DocumentStorageUnavailable("Failed to generate presigned download URL.") from exc

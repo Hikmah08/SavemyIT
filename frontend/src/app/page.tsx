@@ -85,6 +85,7 @@ const DISCIPLINES = [
 export default function SavemyITApp() {
   const [user, setUser] = useState<any>(null);
   const [authView, setAuthView] = useState<"login" | "register" | "forgot" | "reset">("login");
+  const [authSuccess, setAuthSuccess] = useState<string | null>(null);
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authFullName, setAuthFullName] = useState("");
@@ -305,11 +306,13 @@ export default function SavemyITApp() {
         display_name: authDisplayName || authFullName,
         username: authUsername || undefined
       });
-      setUser(reg.user);
-      setSettingsDisplayName(reg.user.display_name || reg.user.full_name);
-      setSettingsUsername(reg.user.username || "");
-      showToast("Account created. Welcome to SavemyIT!");
-      loadUserData();
+      // Redirect to login view, prefill email, clear password, and display success banner
+      setAuthView("login");
+      setAuthPassword("");
+      setAuthError(null);
+      const successMsg = reg.message || "Account created successfully. Please log in.";
+      setAuthSuccess(successMsg);
+      showToast(successMsg);
     } catch (err: any) {
       showToast(err.message, "error");
     }
@@ -769,6 +772,15 @@ export default function SavemyITApp() {
               {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
             </button>
           </div>
+
+          {authSuccess && (
+            <div className="text-xs p-3.5 rounded-lg border font-medium bg-emerald-50 text-emerald-800 border-emerald-200 flex items-start gap-2 animate-fadeIn">
+              <CheckCircle2 size={15} className="shrink-0 mt-0.5 text-emerald-600" />
+              <div className="flex-1">
+                <p>{authSuccess}</p>
+              </div>
+            </div>
+          )}
 
           {authError && (
             <div className="text-xs p-3.5 rounded-lg border font-medium bg-red-50 text-red-700 border-red-200 flex items-start gap-2 animate-fadeIn">

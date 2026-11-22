@@ -1,3 +1,4 @@
+import hashlib
 import json
 import calendar
 from datetime import datetime, timezone, timedelta
@@ -617,7 +618,7 @@ class OpportunityDiscoveryService:
                                     else "Opportunity"
                                 )
                                 ext_opp = {
-                                    "id": f"arb_{slug[:32]}",
+                                    "id": f"arb_{slug}" if len(slug) <= 32 else f"arb_{slug[:20]}_{hashlib.sha256(slug.encode('utf-8')).hexdigest()[:10]}",
                                     "title": title,
                                     "organization": organization,
                                     "department": None,

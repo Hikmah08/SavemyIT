@@ -236,7 +236,13 @@ class MultiUserRepository:
         return db.query(DBOpportunity).filter(DBOpportunity.id == opp_id).first()
 
     def upsert_discovered_opportunities(self, db: Session, items: list[dict]) -> None:
-        for item in items:
+        seen_ids = set()
+        unique_items = []
+        for it in items:
+            if it.get("id") and it["id"] not in seen_ids:
+                seen_ids.add(it["id"])
+                unique_items.append(it)
+        for item in unique_items:
             opportunity = self.get_opportunity(db, item["id"])
             values = {
                 "title": item["title"],

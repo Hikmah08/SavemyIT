@@ -13,6 +13,7 @@ from app.services.cv_parser import CVParserService
 from app.services.document_storage import (
     DocumentNotFound,
     DocumentStorageUnavailable,
+    generate_presigned_download_url,
     read_document,
     store_document,
 )
@@ -116,6 +117,24 @@ def download_document(
         media_type=mimetypes.guess_type(doc.original_filename)[0] or "application/octet-stream",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
     )
+
+@router.get("/{doc_id}/download-url")
+def get_document_download_url(
+    doc_id: str,
+    current_user: DBUser = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    doc = repo.get_document_by_id(db, doc_id, current_user.id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found or access denied.")
+
+    try:
+        url = generate_presigned_download_url(doc.filename, expires_in=900)
+        return {"download_url": url, "filename": doc.original_filename, "expires_in": 900}
+    except DocumentStorageUnavailable:
+        # Fallback to direct download endpoint if remote S3 is not configured (e.g. in local development)
+        return {"download_url": f"/api/v1/documents/{doc.id}/download", "filename": doc.original_filename}
+
 
 @router.post("/parse-cv")
 async def parse_cv(
