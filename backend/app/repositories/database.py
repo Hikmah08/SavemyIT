@@ -212,6 +212,14 @@ class MultiUserRepository:
     def get_document_by_id(self, db: Session, doc_id: str, user_id: str) -> DBDocument | None:
         return db.query(DBDocument).filter(DBDocument.id == doc_id, DBDocument.user_id == user_id).first()
 
+    def delete_document(self, db: Session, doc_id: str, user_id: str) -> bool:
+        doc = self.get_document_by_id(db, doc_id, user_id)
+        if not doc:
+            return False
+        db.delete(doc)
+        db.commit()
+        return True
+
     # Opportunities
     def get_opportunities(self, db: Session) -> list[DBOpportunity]:
         return (

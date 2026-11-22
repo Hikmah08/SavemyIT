@@ -98,6 +98,23 @@ def read_document(key: str) -> bytes:
         return file.read()
 
 
+def delete_document(key: str) -> None:
+    values = _configured_s3_values()
+    if values:
+        _, bucket, _, _ = values
+        try:
+            _s3_client().delete_object(Bucket=bucket, Key=key)
+        except (BotoCoreError, ClientError) as exc:
+            raise DocumentStorageUnavailable("Private document storage could not delete the file.") from exc
+        return
+    if settings.is_production:
+        raise DocumentStorageUnavailable("Private document storage is not configured.")
+
+    path = _local_path(key)
+    if os.path.exists(path):
+        os.remove(path)
+
+
 def generate_presigned_download_url(key: str, expires_in: int = 900) -> str:
     """
     Generates a secure presigned download URL for Backblaze B2 / S3 storage.

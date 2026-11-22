@@ -13,6 +13,7 @@ from app.services.cv_parser import CVParserService
 from app.services.document_storage import (
     DocumentNotFound,
     DocumentStorageUnavailable,
+    delete_document,
     generate_presigned_download_url,
     read_document,
     store_document,
@@ -134,6 +135,25 @@ def get_document_download_url(
     except DocumentStorageUnavailable:
         # Fallback to direct download endpoint if remote S3 is not configured (e.g. in local development)
         return {"download_url": f"/api/v1/documents/{doc.id}/download", "filename": doc.original_filename}
+
+
+@router.delete("/{doc_id}")
+def remove_document(
+    doc_id: str,
+    current_user: DBUser = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    doc = repo.get_document_by_id(db, doc_id, current_user.id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found or access denied.")
+
+    try:
+        delete_document(doc.filename)
+    except Exception as exc:
+        pass  # Continue to clean up DB record even if file was already removed from storage
+
+    repo.delete_document(db, doc_id, current_user.id)
+    return {"status": "success", "message": "Document deleted successfully."}
 
 
 @router.post("/parse-cv")
