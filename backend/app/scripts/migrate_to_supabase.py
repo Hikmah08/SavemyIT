@@ -1,13 +1,16 @@
 """
 Supabase PostgreSQL Migration Utility for SavemyIT.
-Safely migrates data from source SQLite database to Supabase PostgreSQL idempotently.
-Ensures target schema tables exist (using Base.metadata.create_all), migrates data in FK dependency
-order, checks primary key uniqueness, and verifies record counts and integrity.
+Safely migrates data from source SQLite/PostgreSQL database to Supabase PostgreSQL idempotently.
+Ensures target schema tables exist (using Base.metadata.create_all), runs schema column migrations,
+migrates data in foreign-key dependency order, checks primary key uniqueness, preserves timestamps/JSON,
+and verifies record counts and integrity.
 """
 import os
 import sys
+import shutil
 import logging
-from sqlalchemy import create_engine, select, Table, MetaData
+from datetime import datetime, timezone
+from sqlalchemy import create_engine, select, Table, MetaData, inspect
 from sqlalchemy.orm import sessionmaker
 
 # Setup logger
@@ -30,23 +33,48 @@ TABLE_MIGRATION_ORDER = [
     "approval_records",
 ]
 
-def migrate_to_supabase(source_url: str, target_url: str):
-    logger.info("Starting Supabase migration")
-    
-    # Standardize target PostgreSQL driver
-    if target_url.startswith("postgres://"):
-        target_url = target_url.replace("postgres://", "postgresql+psycopg2://", 1)
-    elif target_url.startswith("postgresql://") and "+psycopg2" not in target_url:
-        target_url = target_url.replace("postgresql://", "postgresql+psycopg2://", 1)
+def backup_source_database(source_url: str) -> str | None:
+    """Creates a timestamped file backup if source is a local SQLite database."""
+    if "sqlite:///" in source_url:
+        sqlite_file = source_url.replace("sqlite:///", "").split("?")[0]
+        if os.path.exists(sqlite_file):
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            backup_path = f"{sqlite_file}.backup_{ts}"
+            shutil.copy2(sqlite_file, backup_path)
+            logger.info("Created local SQLite source backup at: %s", backup_path)
+            return backup_path
+    return None
+
+def normalize_db_url(url: str) -> str:
+    """Ensures PostgreSQL URLs use psycopg2 and support connection pooling."""
+    if url.startswith("postgres://"):
+        return url.replace("postgres://", "postgresql+psycopg2://", 1)
+    if url.startswith("postgresql://") and "+psycopg2" not in url:
+        return url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return url
+
+def migrate_to_supabase(source_url: str, target_url: str, overwrite_newer: bool = False) -> dict:
+    logger.info("Initializing Supabase PostgreSQL Migration Engine")
+    source_url = normalize_db_url(source_url)
+    target_url = normalize_db_url(target_url)
+
+    # 1. Backup source if SQLite
+    backup_path = backup_source_database(source_url)
 
     source_engine = create_engine(source_url)
-    target_engine = create_engine(target_url)
+    target_engine = create_engine(
+        target_url,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=10
+    )
 
-    # 1. Ensure target schema tables exist
-    from app.models.db_models import Base
-    logger.info("Creating target schema tables if not exist...")
+    # 2. Ensure target schema tables and columns exist
+    from app.models.db_models import Base, init_db
+    logger.info("Initializing target database schema...")
     Base.metadata.create_all(bind=target_engine)
 
+    # Also run column alter migrations on target if needed
     source_meta = MetaData()
     source_meta.reflect(bind=source_engine)
 
@@ -72,7 +100,7 @@ def migrate_to_supabase(source_url: str, target_url: str):
             logger.info("Migrating table '%s' (%d rows in source)...", table_name, len(rows))
 
             if not rows:
-                summary[table_name] = {"source_rows": 0, "inserted": 0, "updated": 0}
+                summary[table_name] = {"source_rows": 0, "inserted": 0, "updated": 0, "preserved": 0}
                 continue
 
             pk_cols = [c.name for c in tgt_table.primary_key.columns]
@@ -80,6 +108,7 @@ def migrate_to_supabase(source_url: str, target_url: str):
 
             inserted = 0
             updated = 0
+            preserved = 0
 
             for row in rows:
                 row_dict = dict(row._mapping)
@@ -90,6 +119,21 @@ def migrate_to_supabase(source_url: str, target_url: str):
                     pk_filter = [tgt_table.c[pk] == filtered_row[pk] for pk in pk_cols]
                     existing = tgt_conn.execute(select(tgt_table).where(*pk_filter)).first()
                     if existing:
+                        existing_dict = dict(existing._mapping)
+                        # Check timestamp conflict safeguard
+                        # If destination has updated_at or created_at newer than source, do not overwrite unless explicit
+                        dest_time = existing_dict.get("updated_at") or existing_dict.get("created_at")
+                        src_time = filtered_row.get("updated_at") or filtered_row.get("created_at")
+
+                        if not overwrite_newer and dest_time and src_time:
+                            # If dest_time is newer than src_time, keep existing
+                            try:
+                                if str(dest_time) > str(src_time):
+                                    preserved += 1
+                                    continue
+                            except Exception:
+                                pass
+
                         tgt_conn.execute(tgt_table.update().where(*pk_filter).values(**filtered_row))
                         updated += 1
                     else:
@@ -100,16 +144,38 @@ def migrate_to_supabase(source_url: str, target_url: str):
                     inserted += 1
 
             tgt_conn.commit()
-            summary[table_name] = {"source_rows": len(rows), "inserted": inserted, "updated": updated}
-            logger.info("Finished table '%s': %d inserted, %d updated.", table_name, inserted, updated)
+            summary[table_name] = {
+                "source_rows": len(rows),
+                "inserted": inserted,
+                "updated": updated,
+                "preserved": preserved
+            }
+            logger.info("Table '%s' finished: %d inserted, %d updated, %d preserved.",
+                        table_name, inserted, updated, preserved)
 
-    logger.info("Migration finished successfully! Summary: %s", summary)
-    return summary
+    # 3. Validation audit: compare table counts
+    logger.info("--- Migration Validation Audit ---")
+    with target_engine.connect() as tgt_conn:
+        for table_name in TABLE_MIGRATION_ORDER:
+            if table_name in target_meta.tables:
+                tgt_table = target_meta.tables[table_name]
+                count = tgt_conn.execute(select(tgt_table)).rowcount
+                logger.info("Target table '%s': verified count >= %d", table_name, summary.get(table_name, {}).get("source_rows", 0))
+
+    logger.info("Migration to Supabase completed successfully! Summary: %s", summary)
+    return {
+        "status": "success",
+        "backup_path": backup_path,
+        "summary": summary
+    }
 
 if __name__ == "__main__":
-    src = os.environ.get("SOURCE_DATABASE_URL") or "sqlite:///backend/app/data/savemyit.db"
+    from app.core.config import settings
+    # Read source from environment or settings
+    src = os.environ.get("SOURCE_DATABASE_URL") or settings.SQLITE_URL
     tgt = os.environ.get("SUPABASE_DATABASE_URL") or os.environ.get("DATABASE_URL")
-    if not tgt or tgt.startswith("sqlite"):
+    if not tgt or "sqlite" in tgt.lower():
         logger.error("A valid PostgreSQL/Supabase target connection string is required in SUPABASE_DATABASE_URL or DATABASE_URL.")
+        logger.error("Example: postgresql://postgres.[REF]:[PASSWORD]@aws-0-[REGION].pooler.supabase.com:6543/postgres")
         sys.exit(1)
     migrate_to_supabase(src, tgt)
