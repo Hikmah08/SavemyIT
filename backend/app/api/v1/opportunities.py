@@ -13,6 +13,8 @@ from app.services.opportunity_discovery import (
 router = APIRouter()
 
 def _to_schema(opp: DBOpportunity) -> Opportunity:
+    # Availability cannot be asserted for rows loaded from the database alone.
+    # Live discovery metadata is returned directly from the verified source adapters.
     return Opportunity(
         id=opp.id,
         title=opp.title,
@@ -35,6 +37,12 @@ def _to_schema(opp: DBOpportunity) -> Opportunity:
         eligible_levels=json.loads(opp.eligible_levels_data or "[]"),
         source=opp.source,
         source_type=opp.source_type or "External job board",
+        discovery_metadata={
+            "availability_status": "unverified",
+            "verification_status": "stored_record_not_rechecked",
+            "source_id": opp.id,
+            "original_post_url": opp.url,
+        },
         verified=opp.verified,
         status=opp.status,
         created_at=opp.created_at
@@ -53,6 +61,8 @@ async def list_opportunities(
     strict_recency: bool = Query(True, description="Strict 4-calendar-month recency cutoff"),
     sort_by: str = Query("newest", description="Sort order: newest, closing_soon, relevance"),
     include_live: bool = Query(True, description="Query live external opportunity feeds"),
+    include_closed: bool = Query(False, description="Include listings whose source deadline has passed"),
+    include_unverified: bool = Query(False, description="Include external listings not independently verified at the employer source"),
     db: Session = Depends(get_db)
 ):
     # Sanitize and extract values if defaults are FastAPI Query objects
@@ -73,6 +83,8 @@ async def list_opportunities(
     recency_val = True if hasattr(strict_recency, "default") else bool(strict_recency)
     sort_by_val = "newest" if hasattr(sort_by, "default") else str(sort_by)
     include_live_val = True if hasattr(include_live, "default") else bool(include_live)
+    include_closed_val = False if hasattr(include_closed, "default") else bool(include_closed)
+    include_unverified_val = False if hasattr(include_unverified, "default") else bool(include_unverified)
     discovered_opps = []
     if include_live_val:
         try:
@@ -85,6 +97,8 @@ async def list_opportunities(
                 strict_recency=recency_val,
                 sort_by=sort_by_val,
                 undergraduate_only=undergrad_val,
+                include_closed=include_closed_val,
+                include_unverified=include_unverified_val,
                 limit=50
             )
         except Exception as exc:
@@ -106,9 +120,13 @@ async def list_opportunities(
     cutoff = calculate_four_month_cutoff(get_current_lagos_time()).strftime("%Y-%m-%d")
     for stored in repo.get_opportunities(db):
         item = _to_schema(stored).model_dump(mode="json")
-        if recency_val and (not item["publication_date"] or item["publication_date"] < cutoff):
+        if status_val and item["status"].lower() != status_val.lower():
             continue
-        if undergrad_val and item["category"].lower() not in {
+        if stored.status != "saved" and item["id"] not in by_id:
+            continue
+        if stored.status != "saved" and recency_val and (not item["publication_date"] or item["publication_date"] < cutoff):
+            continue
+        if stored.status != "saved" and undergrad_val and item["category"].lower() not in {
             "internship", "siwes / industrial training"
         }:
             continue

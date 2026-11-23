@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   LayoutDashboard,
   User,
@@ -13,18 +13,14 @@ import {
   CheckCircle2,
   AlertTriangle,
   Upload,
-  ChevronRight,
   LogOut,
   MapPin,
-  Lock,
   Plus,
+  Menu,
   Trash2,
   Navigation,
-  Globe,
   ExternalLink,
-  BookOpen,
   Award,
-  Sparkles,
   Sun,
   Moon,
   RefreshCw,
@@ -65,6 +61,15 @@ import {
   deleteSocialProfile,
   grantSocialConsent,
   SocialProfileLink,
+  UserSummary,
+  ProfileRecord,
+  OpportunityRecord,
+  ApplicationRecord,
+  DocumentRecord,
+  MatchResult,
+  FormPreparationResult,
+  ExtractedCVReview,
+  LocationTree,
   SOCIAL_PLATFORM_OPTIONS,
 } from "../services/api";
 const DISCIPLINES = [
@@ -82,8 +87,30 @@ const DISCIPLINES = [
   "Data Science and Statistics"
 ];
 
+const availabilityLabels: Record<string, string> = {
+  verified: "Verified employer sources",
+  open: "Open · employer source",
+  evergreen_program: "Evergreen programme",
+  evergreen_portal: "Career portal · no live role claimed",
+  closed: "Closed",
+  unverified: "Unverified listing",
+};
+
+type OpportunitySummary = {
+  discovery_metadata?: { availability_status?: string } | null;
+};
+
+function getAvailabilityStatus(opportunity: OpportunitySummary | null | undefined): string {
+  const status = opportunity?.discovery_metadata?.availability_status;
+  return typeof status === "string" && Object.hasOwn(availabilityLabels, status) ? status : "unverified";
+}
+
+function getErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
 export default function SavemyITApp() {
-  const [user, setUser] = useState<any>(null);
+  const [user, setUser] = useState<UserSummary | null>(null);
   const [authView, setAuthView] = useState<"login" | "register" | "forgot" | "reset">("login");
   const [authSuccess, setAuthSuccess] = useState<string | null>(null);
   const [authEmail, setAuthEmail] = useState("");
@@ -99,17 +126,18 @@ export default function SavemyITApp() {
 
   // Theme
   const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [activeTab, setActiveTab] = useState<string>("dashboard");
-  const [profile, setProfile] = useState<any>(null);
-  const [opportunities, setOpportunities] = useState<any[]>([]);
-  const [applications, setApplications] = useState<any[]>([]);
-  const [documents, setDocuments] = useState<any[]>([]);
-  const [selectedOpp, setSelectedOpp] = useState<any>(null);
-  const [matchResult, setMatchResult] = useState<any>(null);
-  const [formPrepResult, setFormPrepResult] = useState<any>(null);
-  const [selectedApp, setSelectedApp] = useState<any>(null);
-  const [locationTree, setLocationTree] = useState<any>({});
+  const [profile, setProfile] = useState<ProfileRecord | null>(null);
+  const [opportunities, setOpportunities] = useState<OpportunityRecord[]>([]);
+  const [applications, setApplications] = useState<ApplicationRecord[]>([]);
+  const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [selectedOpp, setSelectedOpp] = useState<OpportunityRecord | null>(null);
+  const [matchResult, setMatchResult] = useState<MatchResult | null>(null);
+  const [formPrepResult, setFormPrepResult] = useState<FormPreparationResult | null>(null);
+  const [selectedApp, setSelectedApp] = useState<ApplicationRecord | null>(null);
+  const [locationTree, setLocationTree] = useState<LocationTree>({});
   const [notification, setNotification] = useState<{ type: string; message: string } | null>(null);
   
   // Search state
@@ -121,11 +149,13 @@ export default function SavemyITApp() {
   const [selectedCity, setSelectedCity] = useState<string>("");
   const [geoStatus, setGeoStatus] = useState<string>("");
   const [searchLoading, setSearchLoading] = useState<boolean>(false);
-  const [hasSearched, setHasSearched] = useState<boolean>(false);
+  const [opportunitiesLoading, setOpportunitiesLoading] = useState<boolean>(true);
+  const [opportunityError, setOpportunityError] = useState<string | null>(null);
+  const [availabilityFilter, setAvailabilityFilter] = useState("verified");
   const [lastSearchTime, setLastSearchTime] = useState<string>("");
 
   // Extracted CV state
-  const [extractedReview, setExtractedReview] = useState<any>(null);
+  const [extractedReview, setExtractedReview] = useState<ExtractedCVReview | null>(null);
 
   // Settings State
   const [settingsDisplayName, setSettingsDisplayName] = useState("");
@@ -135,17 +165,12 @@ export default function SavemyITApp() {
   const [newEduInst, setNewEduInst] = useState("");
   const [newEduCourse, setNewEduCourse] = useState("");
   const [newEduYear, setNewEduYear] = useState("");
-  const [newExpOrg, setNewExpOrg] = useState("");
-  const [newExpRole, setNewExpRole] = useState("");
-  const [newPrjTitle, setNewPrjTitle] = useState("");
-  const [newPrjDesc, setNewPrjDesc] = useState("");
 
   // Core Skills & Competencies state
   const [skillRecords, setSkillRecords] = useState<SkillRecord[]>([]);
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [showSkillModal, setShowSkillModal] = useState(false);
   const [editingSkill, setEditingSkill] = useState<SkillRecord | null>(null);
-  const [skillModalPrefill, setSkillModalPrefill] = useState<Partial<SkillRecord>>({});
   const [skillForm, setSkillForm] = useState({
     name: "",
     category: "Technical",
@@ -161,7 +186,6 @@ export default function SavemyITApp() {
 
   // Social & Professional Profile Intelligence state (Issue 7)
   const [socialProfiles, setSocialProfiles] = useState<SocialProfileLink[]>([]);
-  const [socialLoading, setSocialLoading] = useState(false);
   const [showSocialModal, setShowSocialModal] = useState(false);
   const [socialSaving, setSocialSaving] = useState(false);
   const [socialConsentPending, setSocialConsentPending] = useState<string | null>(null);
@@ -180,10 +204,45 @@ export default function SavemyITApp() {
   const [contextModalLabel, setContextModalLabel] = useState("");
   const [contextFieldValue, setContextFieldValue] = useState("");
 
+  const toggleTheme = () => {
+    const next = theme === "light" ? "dark" : "light";
+    setTheme(next);
+    localStorage.setItem("savemyit_theme", next);
+    document.documentElement.classList.toggle("dark", next === "dark");
+  };
+
+  const showToast = useCallback((message: string, type: "success" | "error" = "success") => {
+    setNotification({ message, type });
+    setTimeout(() => setNotification(null), 5000);
+  }, []);
+
+  const loadUserData = useCallback(async () => {
+    try {
+      const [profData, oppsData, appsData, docsData, skillsData, socialData] = await Promise.all([
+        fetchProfile().catch(() => null),
+        fetchOpportunities({ include_live: true, undergraduate_only: true, include_unverified: false }).catch(() => []),
+        fetchApplications().catch(() => []),
+        fetchUserDocuments().catch(() => []),
+        fetchSkills().catch(() => []),
+        fetchSocialProfiles().catch(() => [])
+      ]);
+      if (profData) setProfile(profData);
+      if (oppsData) setOpportunities(oppsData);
+      setOpportunitiesLoading(false);
+      if (appsData) setApplications(appsData);
+      if (docsData) setDocuments(docsData);
+      if (skillsData) setSkillRecords(skillsData);
+      if (socialData) setSocialProfiles(socialData as SocialProfileLink[]);
+    } catch {
+      showToast("Error loading account data", "error");
+    }
+  }, [showToast]);
+
   useEffect(() => {
-    // Theme initialization
+    // Theme initialization from local storage happens after hydration to avoid SSR mismatches.
     const savedTheme = localStorage.getItem("savemyit_theme") as "light" | "dark" | null;
     if (savedTheme) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Restore the persisted preference after hydration.
       setTheme(savedTheme);
       document.documentElement.classList.toggle("dark", savedTheme === "dark");
     }
@@ -198,70 +257,48 @@ export default function SavemyITApp() {
 
     fetchLocationTree().then(setLocationTree).catch(() => {});
     fetchCurrentUser()
-      .then((u) => {
-        setUser(u);
-        setSettingsDisplayName(u.display_name || u.full_name);
-        setSettingsUsername(u.username || "");
-        loadUserData();
+      .then((currentUser) => {
+        setUser(currentUser);
+        setSettingsDisplayName(currentUser.display_name || currentUser.full_name);
+        setSettingsUsername(currentUser.username || "");
+        void loadUserData();
       })
       .catch(() => {
         setUser(null);
       });
-  }, []);
-
-  const toggleTheme = () => {
-    const next = theme === "light" ? "dark" : "light";
-    setTheme(next);
-    localStorage.setItem("savemyit_theme", next);
-    document.documentElement.classList.toggle("dark", next === "dark");
-  };
-
-  const showToast = (message: string, type: "success" | "error" = "success") => {
-    setNotification({ message, type });
-    setTimeout(() => setNotification(null), 5000);
-  };
-
-  const loadUserData = async () => {
-    try {
-      const [profData, oppsData, appsData, docsData, skillsData, socialData] = await Promise.all([
-        fetchProfile().catch(() => null),
-        fetchOpportunities({ include_live: true, undergraduate_only: true }).catch(() => []),
-        fetchApplications().catch(() => []),
-        fetchUserDocuments().catch(() => []),
-        fetchSkills().catch(() => []),
-        fetchSocialProfiles().catch(() => [])
-      ]);
-      if (profData) setProfile(profData);
-      if (oppsData) setOpportunities(oppsData);
-      if (appsData) setApplications(appsData);
-      if (docsData) setDocuments(docsData);
-      if (skillsData) setSkillRecords(skillsData);
-      if (socialData) setSocialProfiles(socialData as SocialProfileLink[]);
-    } catch (err: any) {
-      showToast("Error loading account data", "error");
-    }
-  };
+  }, [loadUserData]);
 
   const handleSearchOpportunities = async () => {
     setSearchLoading(true);
-    setHasSearched(true);
+    setOpportunityError(null);
+    setOpportunitiesLoading(true);
     try {
       const results = await fetchOpportunities({
         query: searchQuery,
-        location: locationFilter,
+        location: locationFilter || selectedCity || selectedRegion || selectedCountry,
         industry: selectedDiscipline === "All Disciplines" ? "" : selectedDiscipline,
         include_live: true,
-        undergraduate_only: undergraduateOnly
+        undergraduate_only: undergraduateOnly,
+        include_closed: availabilityFilter === "closed",
+        include_unverified: availabilityFilter === "all" || availabilityFilter === "unverified"
       });
       setOpportunities(results);
       setLastSearchTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
       showToast(`Search completed: ${results.length} opportunities discovered.`);
-    } catch (err: any) {
-      showToast("Error executing opportunity search: " + err.message, "error");
+    } catch (err: unknown) {
+      setOpportunityError("The live sources could not be reached. Try again in a moment.");
+      showToast(`Error executing opportunity search: ${getErrorMessage(err, "Unknown error")}`, "error");
     } finally {
       setSearchLoading(false);
+      setOpportunitiesLoading(false);
     }
   };
+
+  const visibleOpportunities = opportunities.filter((opportunity) =>
+    availabilityFilter === "all" ||
+    (availabilityFilter === "verified" && getAvailabilityStatus(opportunity) !== "unverified") ||
+    getAvailabilityStatus(opportunity) === availabilityFilter
+  );
 
   const handleClearFilters = () => {
     setSearchQuery("");
@@ -270,7 +307,13 @@ export default function SavemyITApp() {
     setSelectedRegion("");
     setSelectedCity("");
     setSelectedDiscipline("All Disciplines");
-    fetchOpportunities({ include_live: true, undergraduate_only: undergraduateOnly }).then(setOpportunities).catch(() => {});
+    setAvailabilityFilter("verified");
+    setOpportunityError(null);
+    setOpportunitiesLoading(true);
+    fetchOpportunities({ include_live: true, undergraduate_only: undergraduateOnly, include_unverified: false })
+      .then(setOpportunities)
+      .catch(() => setOpportunityError("The live sources could not be reached. Try again in a moment."))
+      .finally(() => setOpportunitiesLoading(false));
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -287,8 +330,8 @@ export default function SavemyITApp() {
       setSettingsUsername(data.user.username || "");
       showToast(`Welcome back, ${data.user.display_name || data.user.full_name}!`);
       loadUserData();
-    } catch (err: any) {
-      const msg = err.message || "Failed to sign in. Please verify your credentials.";
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err, "Failed to sign in. Please verify your credentials.");
       setAuthError(msg);
       showToast(msg, "error");
     } finally {
@@ -313,8 +356,8 @@ export default function SavemyITApp() {
       const successMsg = reg.message || "Account created successfully. Please log in.";
       setAuthSuccess(successMsg);
       showToast(successMsg);
-    } catch (err: any) {
-      showToast(err.message, "error");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Account registration failed."), "error");
     }
   };
 
@@ -329,8 +372,8 @@ export default function SavemyITApp() {
         setAuthView("login");
       }
       showToast("If the account exists, password reset instructions have been sent.");
-    } catch (err: any) {
-      showToast(err.message, "error");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Password reset request failed."), "error");
     }
   };
 
@@ -343,8 +386,8 @@ export default function SavemyITApp() {
       });
       setAuthView("login");
       showToast("Password updated! Sign in with your new password.");
-    } catch (err: any) {
-      showToast(err.message, "error");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Password reset failed."), "error");
     }
   };
 
@@ -365,7 +408,6 @@ export default function SavemyITApp() {
     setGeoStatus("Requesting device location coordinates...");
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        const resolved = "Lagos, Nigeria";
         setLocationFilter("Lagos");
         setSelectedCountry("Nigeria");
         setSelectedRegion("Lagos State");
@@ -399,7 +441,7 @@ export default function SavemyITApp() {
     setLocationFilter(city);
   };
 
-  const handleSelectOpportunity = async (opp: any) => {
+  const handleSelectOpportunity = async (opp: OpportunityRecord) => {
     setSelectedOpp(opp);
     setActiveTab("opportunity-detail");
     try {
@@ -409,7 +451,7 @@ export default function SavemyITApp() {
       ]);
       setMatchResult(match);
       setFormPrepResult(formPrep);
-    } catch (e) {
+    } catch {
       setMatchResult(null);
       setFormPrepResult(null);
     }
@@ -422,8 +464,8 @@ export default function SavemyITApp() {
       setSelectedApp(newApp);
       setActiveTab("application-studio");
       showToast("Application draft initialized from opportunity!");
-    } catch (err: any) {
-      showToast(err.message, "error");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Could not create an application draft."), "error");
     }
   };
 
@@ -433,8 +475,8 @@ export default function SavemyITApp() {
       const updated = await fetchApplications();
       setApplications(updated);
       showToast("Application cryptographically approved for submission!");
-    } catch (err: any) {
-      showToast(err.message, "error");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Could not approve the application."), "error");
     }
   };
 
@@ -444,8 +486,8 @@ export default function SavemyITApp() {
       const updated = await fetchApplications();
       setApplications(updated);
       showToast("Submission verified and completed!");
-    } catch (err: any) {
-      showToast(err.message, "error");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Could not submit the application."), "error");
     }
   };
 
@@ -460,8 +502,8 @@ export default function SavemyITApp() {
       setDocuments(updatedDocs);
       setExtractedReview(extracted);
       showToast("Document stored in vault & facts parsed for review!");
-    } catch (err: any) {
-      showToast("Failed to parse document: " + err.message, "error");
+    } catch (err: unknown) {
+      showToast(`Failed to parse document: ${getErrorMessage(err, "Unknown error")}`, "error");
     }
   };
 
@@ -474,13 +516,13 @@ export default function SavemyITApp() {
       setProfile(res);
       setExtractedReview(null);
       showToast("Verified skills successfully merged into profile!");
-    } catch (err: any) {
+    } catch {
       showToast("Error updating profile", "error");
     }
   };
 
   const handleAddEducation = async () => {
-    if (!newEduInst || !newEduCourse) return;
+    if (!profile || !newEduInst || !newEduCourse) return;
     const newEntry = {
       id: `edu_${Date.now()}`,
       institution: newEduInst,
@@ -498,14 +540,14 @@ export default function SavemyITApp() {
   };
 
   const handleAddPreferredLocation = async () => {
-    if (!selectedCountry) return;
+    if (!profile || !selectedCountry) return;
     const newLoc = {
       country: selectedCountry,
       region: selectedRegion || undefined,
       city: selectedCity || undefined
     };
     const existing = profile?.preferences?.locations || [];
-    const isDup = existing.some((l: any) => l.country === newLoc.country && l.city === newLoc.city);
+    const isDup = existing.some((location) => location.country === newLoc.country && location.city === newLoc.city);
     if (isDup) {
       showToast("Location is already in your preferences list.", "error");
       return;
@@ -521,6 +563,7 @@ export default function SavemyITApp() {
   };
 
   const handleRemoveLocation = async (idx: number) => {
+    if (!profile) return;
     const existing = [...(profile?.preferences?.locations || [])];
     const removed = existing.splice(idx, 1)[0];
     const updatedCities = (profile?.preferences?.preferred_cities || []).filter((c: string) => c !== removed.city);
@@ -546,7 +589,6 @@ export default function SavemyITApp() {
       is_core: prefill.is_core || false,
       provenance_status: "self_reported"
     });
-    setSkillModalPrefill(prefill);
     setShowSkillModal(true);
   };
 
@@ -600,8 +642,8 @@ export default function SavemyITApp() {
 
       setShowSkillModal(false);
       setEditingSkill(null);
-    } catch (err: any) {
-      showToast(err.message || "Failed to save skill.", "error");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Failed to save skill."), "error");
     } finally {
       setSkillSaving(false);
     }
@@ -615,8 +657,8 @@ export default function SavemyITApp() {
       const updated = await fetchProfile().catch(() => null);
       if (updated) setProfile(updated);
       showToast("Skill removed from profile.");
-    } catch (err: any) {
-      showToast(err.message || "Failed to delete skill.", "error");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Failed to delete skill."), "error");
     }
   };
 
@@ -638,7 +680,7 @@ export default function SavemyITApp() {
       return;
     }
     try {
-      let updatePayload: any = {};
+      let updatePayload: Partial<ProfileRecord> = {};
       if (contextModalType === "phone") updatePayload = { phone: contextFieldValue.trim() };
       else if (contextModalType === "availability") {
         updatePayload = { preferences: { ...profile?.preferences, availability_start: contextFieldValue.trim() } };
@@ -663,8 +705,8 @@ export default function SavemyITApp() {
         setMatchResult(match);
         setFormPrepResult(formPrep);
       }
-    } catch (err: any) {
-      showToast(err.message || "Failed to save.", "error");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Failed to save."), "error");
     }
   };
 
@@ -679,7 +721,7 @@ export default function SavemyITApp() {
       setMatchResult(match);
       setFormPrepResult(formPrep);
       showToast("Eligibility assessment refreshed!");
-    } catch (e) {
+    } catch {
       showToast("Could not refresh assessment.", "error");
     } finally {
       setSkillsLoading(false);
@@ -705,8 +747,8 @@ export default function SavemyITApp() {
       setShowSocialModal(false);
       setSocialForm({ platform: "LinkedIn", url: "", username: "", display_label: "" });
       showToast(`${socialForm.platform} profile link added.`);
-    } catch (err: any) {
-      showToast(err.message || "Failed to add social profile.", "error");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Failed to add social profile."), "error");
     } finally {
       setSocialSaving(false);
     }
@@ -718,8 +760,8 @@ export default function SavemyITApp() {
       await deleteSocialProfile(profileId);
       setSocialProfiles(prev => prev.filter(p => p.id !== profileId));
       showToast(`${platform} profile link removed.`);
-    } catch (err: any) {
-      showToast(err.message || "Failed to remove social profile.", "error");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Failed to remove social profile."), "error");
     }
   };
 
@@ -732,8 +774,8 @@ export default function SavemyITApp() {
         : p
       ));
       showToast("Consent recorded. Analysis will begin when platform credentials are configured.");
-    } catch (err: any) {
-      showToast(err.message || "Failed to record consent.", "error");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Failed to record consent."), "error");
     } finally {
       setSocialConsentPending(null);
     }
@@ -741,41 +783,41 @@ export default function SavemyITApp() {
 
   const socialConnectionStateBadge = (state: string) => {
     const map: Record<string, { label: string; cls: string }> = {
-      link_added: { label: "Link Added", cls: "bg-gray-100 text-gray-600" },
-      awaiting_permission: { label: "Awaiting Permission", cls: "bg-yellow-100 text-yellow-700" },
-      connected: { label: "Connected", cls: "bg-green-100 text-green-700" },
-      analysis_complete: { label: "Analysis Complete", cls: "bg-blue-100 text-blue-700" },
-      expired: { label: "Expired", cls: "bg-red-100 text-red-600" },
-      unavailable: { label: "Unavailable", cls: "bg-gray-100 text-gray-500" },
-      disconnected: { label: "Disconnected", cls: "bg-gray-100 text-gray-500" }
+      link_added: { label: "Link Added", cls: "bg-surface-inset text-muted" },
+      awaiting_permission: { label: "Awaiting Permission", cls: "bg-warning-soft text-warning" },
+      connected: { label: "Connected", cls: "bg-success-soft text-success" },
+      analysis_complete: { label: "Analysis Complete", cls: "bg-info/10 text-info" },
+      expired: { label: "Expired", cls: "bg-danger-soft text-danger" },
+      unavailable: { label: "Unavailable", cls: "bg-surface-inset text-muted" },
+      disconnected: { label: "Disconnected", cls: "bg-surface-inset text-muted" }
     };
-    const info = map[state] || { label: state, cls: "bg-gray-100 text-gray-500" };
+    const info = map[state] || { label: state, cls: "bg-surface-inset text-muted" };
     return <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${info.cls}`}>{info.label}</span>;
   };
 
   // Auth screen if not logged in
   if (!user) {
     return (
-      <div className={`min-h-screen ${theme === "dark" ? "bg-[#0D1624] text-white" : "bg-[#F5F7FA] text-[#172536]"} flex items-center justify-center p-4`}>
-        <div className={`max-w-md w-full ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"} rounded-2xl shadow-xl border p-8 space-y-6`}>
+      <div className={`min-h-screen ${theme === "dark" ? "bg-canvas text-on-accent" : "bg-canvas text-foreground"} flex items-center justify-center p-4`}>
+        <div className={`max-w-md w-full ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"} rounded-2xl shadow-xl border p-8 space-y-6`}>
           <div className="flex justify-between items-center">
             <div className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-xl bg-[#159B78] flex items-center justify-center font-bold text-lg text-white shadow-md">
+              <div className="h-10 w-10 rounded-xl bg-accent flex items-center justify-center font-bold text-lg text-on-accent shadow-md">
                 S
               </div>
               <div>
                 <h1 className="text-xl font-bold">SavemyIT</h1>
-                <p className="text-xs text-gray-400">Personal Application Agent</p>
+                <p className="text-xs text-muted">Personal Application Agent</p>
               </div>
             </div>
-            <button onClick={toggleTheme} className="p-2 rounded-lg text-gray-400 hover:text-white transition">
+            <button onClick={toggleTheme} className="p-2 rounded-lg text-muted hover:text-foreground transition">
               {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
             </button>
           </div>
 
           {authSuccess && (
-            <div className="text-xs p-3.5 rounded-lg border font-medium bg-emerald-50 text-emerald-800 border-emerald-200 flex items-start gap-2 animate-fadeIn">
-              <CheckCircle2 size={15} className="shrink-0 mt-0.5 text-emerald-600" />
+            <div className="text-xs p-3.5 rounded-lg border font-medium bg-accent-soft text-accent-text border-accent/30 flex items-start gap-2 animate-fadeIn">
+              <CheckCircle2 size={15} className="shrink-0 mt-0.5 text-accent-text" />
               <div className="flex-1">
                 <p>{authSuccess}</p>
               </div>
@@ -783,8 +825,8 @@ export default function SavemyITApp() {
           )}
 
           {authError && (
-            <div className="text-xs p-3.5 rounded-lg border font-medium bg-red-50 text-red-700 border-red-200 flex items-start gap-2 animate-fadeIn">
-              <AlertTriangle size={15} className="shrink-0 mt-0.5 text-red-600" />
+            <div className="text-xs p-3.5 rounded-lg border font-medium bg-danger-soft text-danger border-danger/30 flex items-start gap-2 animate-fadeIn">
+              <AlertTriangle size={15} className="shrink-0 mt-0.5 text-danger" />
               <div className="flex-1">
                 <p>{authError}</p>
               </div>
@@ -804,7 +846,7 @@ export default function SavemyITApp() {
                     if (authError) setAuthError(null);
                   }}
                   placeholder="name@example.com or username"
-                  className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                  className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                 />
               </div>
 
@@ -817,7 +859,7 @@ export default function SavemyITApp() {
                       setAuthError(null);
                       setAuthView("forgot");
                     }}
-                    className="text-xs text-[#159B78] hover:underline"
+                    className="text-xs text-accent-text hover:underline"
                   >
                     Forgot password?
                   </button>
@@ -832,12 +874,12 @@ export default function SavemyITApp() {
                       if (authError) setAuthError(null);
                     }}
                     placeholder="••••••••"
-                    className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                    className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-200"
+                    className="absolute right-3 top-2.5 text-muted hover:text-muted"
                   >
                     {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                   </button>
@@ -847,7 +889,7 @@ export default function SavemyITApp() {
               <button
                 type="submit"
                 disabled={authLoading}
-                className="w-full bg-[#159B78] hover:bg-[#138768] disabled:opacity-60 text-white py-2.5 rounded-lg text-sm font-semibold transition shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full bg-accent hover:bg-accent-hover disabled:opacity-60 text-on-accent py-2.5 rounded-lg text-sm font-semibold transition shadow-sm flex items-center justify-center gap-2 cursor-pointer"
               >
                 {authLoading ? (
                   <>
@@ -866,9 +908,9 @@ export default function SavemyITApp() {
                     setAuthError(null);
                     setAuthView("register");
                   }}
-                  className="text-xs text-gray-500 hover:text-[#159B78]"
+                  className="text-xs text-muted hover:text-accent-text"
                 >
-                  Don't have an account? <span className="font-semibold text-[#159B78]">Create one</span>
+                  Don&apos;t have an account? <span className="font-semibold text-accent-text">Create one</span>
                 </button>
               </div>
             </form>
@@ -884,7 +926,7 @@ export default function SavemyITApp() {
                   value={authFullName}
                   onChange={(e) => setAuthFullName(e.target.value)}
                   placeholder="e.g. Alex Morgan"
-                  className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                  className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                 />
               </div>
 
@@ -896,7 +938,7 @@ export default function SavemyITApp() {
                     value={authDisplayName}
                     onChange={(e) => setAuthDisplayName(e.target.value)}
                     placeholder="e.g. Alex"
-                    className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                    className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                   />
                 </div>
                 <div>
@@ -906,7 +948,7 @@ export default function SavemyITApp() {
                     value={authUsername}
                     onChange={(e) => setAuthUsername(e.target.value)}
                     placeholder="alexm"
-                    className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                    className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                   />
                 </div>
               </div>
@@ -919,7 +961,7 @@ export default function SavemyITApp() {
                   value={authEmail}
                   onChange={(e) => setAuthEmail(e.target.value)}
                   placeholder="name@example.com"
-                  className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                  className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                 />
               </div>
 
@@ -931,13 +973,13 @@ export default function SavemyITApp() {
                   value={authPassword}
                   onChange={(e) => setAuthPassword(e.target.value)}
                   placeholder="••••••••"
-                  className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                  className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                 />
               </div>
 
               <button
                 type="submit"
-                className="w-full bg-[#159B78] hover:bg-[#138768] text-white py-2.5 rounded-lg text-sm font-semibold transition shadow-sm"
+                className="w-full bg-accent hover:bg-accent-hover text-on-accent py-2.5 rounded-lg text-sm font-semibold transition shadow-sm"
               >
                 Create Account
               </button>
@@ -946,9 +988,9 @@ export default function SavemyITApp() {
                 <button
                   type="button"
                   onClick={() => setAuthView("login")}
-                  className="text-xs text-gray-500 hover:text-[#159B78]"
+                  className="text-xs text-muted hover:text-accent-text"
                 >
-                  Already have an account? <span className="font-semibold text-[#159B78]">Sign In</span>
+                  Already have an account? <span className="font-semibold text-accent-text">Sign In</span>
                 </button>
               </div>
             </form>
@@ -957,7 +999,7 @@ export default function SavemyITApp() {
           {authView === "forgot" && (
             <form onSubmit={handleForgotPassword} className="space-y-4">
               <h2 className="text-base font-bold">Reset Password</h2>
-              <p className="text-xs text-gray-400">Enter your account email to receive reset instructions.</p>
+              <p className="text-xs text-muted">Enter your account email to receive reset instructions.</p>
               <div>
                 <label className="text-xs font-semibold block mb-1">Account Email</label>
                 <input
@@ -966,19 +1008,19 @@ export default function SavemyITApp() {
                   value={authEmail}
                   onChange={(e) => setAuthEmail(e.target.value)}
                   placeholder="name@example.com"
-                  className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                  className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                 />
               </div>
               <button
                 type="submit"
-                className="w-full bg-[#159B78] hover:bg-[#138768] text-white py-2.5 rounded-lg text-sm font-semibold transition"
+                className="w-full bg-accent hover:bg-accent-hover text-on-accent py-2.5 rounded-lg text-sm font-semibold transition"
               >
                 Send Password Reset Email
               </button>
               <button
                 type="button"
                 onClick={() => setAuthView("login")}
-                className="w-full text-xs text-gray-500 hover:underline"
+                className="w-full text-xs text-muted hover:underline"
               >
                 Back to Sign In
               </button>
@@ -996,12 +1038,12 @@ export default function SavemyITApp() {
                   value={newPasswordInput}
                   onChange={(e) => setNewPasswordInput(e.target.value)}
                   placeholder="••••••••"
-                  className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                  className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                 />
               </div>
               <button
                 type="submit"
-                className="w-full bg-[#159B78] hover:bg-[#138768] text-white py-2.5 rounded-lg text-sm font-semibold transition"
+                className="w-full bg-accent hover:bg-accent-hover text-on-accent py-2.5 rounded-lg text-sm font-semibold transition"
               >
                 Confirm New Password
               </button>
@@ -1012,8 +1054,8 @@ export default function SavemyITApp() {
             <div
               className={`text-xs p-3 rounded-lg border font-medium ${
                 notification.type === "error"
-                  ? "bg-red-50 text-red-700 border-red-200"
-                  : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                  ? "bg-danger-soft text-danger border-danger/30"
+                  : "bg-accent-soft text-accent-text border-accent/30"
               }`}
             >
               {notification.message}
@@ -1028,34 +1070,42 @@ export default function SavemyITApp() {
   const userInitials = displayName.split(" ").map((n: string) => n[0]).join("").toUpperCase().slice(0, 2);
 
   return (
-    <div className={`flex h-screen font-sans antialiased overflow-hidden ${theme === "dark" ? "bg-[#0D1624] text-gray-100" : "bg-[#F5F7FA] text-[#172536]"}`}>
+    <div className="flex h-dvh min-h-dvh font-sans antialiased overflow-hidden bg-canvas text-foreground">
+      {mobileNavOpen && (
+        <button
+          type="button"
+          aria-label="Close navigation menu"
+          onClick={() => setMobileNavOpen(false)}
+          className="fixed inset-0 z-40 bg-[var(--overlay)] lg:hidden"
+        />
+      )}
       {/* Sidebar Navigation */}
-      <aside className={`w-64 ${theme === "dark" ? "bg-[#0F172A] border-[#2C425A]" : "bg-[#14243A] border-[#243B53]"} text-white flex flex-col justify-between shrink-0 shadow-xl border-r`}>
-        <div>
-          <div className="p-6 border-b border-gray-700/50 flex items-center justify-between">
+      <aside className={`fixed inset-y-0 left-0 z-50 w-64 ${mobileNavOpen ? "translate-x-0" : "-translate-x-full"} lg:relative lg:translate-x-0 ${theme === "dark" ? "bg-sidebar border-ui-border" : "bg-sidebar border-ui-border"} text-on-accent flex flex-col justify-between shrink-0 shadow-xl border-r transition-transform duration-200`}>
+        <div className="min-h-0 overflow-y-auto">
+          <div className="p-6 border-b border-ui-border flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="h-9 w-9 rounded-lg bg-[#159B78] flex items-center justify-center font-bold text-lg text-white shadow-md">
+              <div className="h-9 w-9 rounded-lg bg-accent flex items-center justify-center font-bold text-lg text-on-accent shadow-md">
                 S
               </div>
               <div>
                 <span className="font-bold text-lg tracking-tight block">SavemyIT</span>
-                <span className="text-[11px] text-[#159B78] uppercase font-semibold tracking-wider">Application Agent</span>
+                <span className="text-[11px] text-accent-text uppercase font-semibold tracking-wider">Application Agent</span>
               </div>
             </div>
             <button
               onClick={toggleTheme}
               title="Toggle Theme"
-              className="p-1.5 rounded-lg text-gray-400 hover:text-white transition"
+              className="p-1.5 rounded-lg text-muted hover:text-foreground transition"
             >
               {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
             </button>
           </div>
 
-          <nav className="p-4 space-y-1">
+          <nav className="p-4 space-y-1" onClickCapture={() => setMobileNavOpen(false)}>
             <button
               onClick={() => setActiveTab("dashboard")}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "dashboard" ? "bg-[#159B78] text-white" : "text-gray-300 hover:bg-[#243B53]"
+                activeTab === "dashboard" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
             >
               <LayoutDashboard size={18} />
@@ -1065,7 +1115,7 @@ export default function SavemyITApp() {
             <button
               onClick={() => setActiveTab("profile")}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "profile" ? "bg-[#159B78] text-white" : "text-gray-300 hover:bg-[#243B53]"
+                activeTab === "profile" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
             >
               <User size={18} />
@@ -1075,7 +1125,7 @@ export default function SavemyITApp() {
             <button
               onClick={() => setActiveTab("opportunities")}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "opportunities" || activeTab === "opportunity-detail" ? "bg-[#159B78] text-white" : "text-gray-300 hover:bg-[#243B53]"
+                activeTab === "opportunities" || activeTab === "opportunity-detail" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
             >
               <Compass size={18} />
@@ -1085,7 +1135,7 @@ export default function SavemyITApp() {
             <button
               onClick={() => setActiveTab("preferences")}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "preferences" ? "bg-[#159B78] text-white" : "text-gray-300 hover:bg-[#243B53]"
+                activeTab === "preferences" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
             >
               <MapPin size={18} />
@@ -1095,7 +1145,7 @@ export default function SavemyITApp() {
             <button
               onClick={() => setActiveTab("documents")}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "documents" ? "bg-[#159B78] text-white" : "text-gray-300 hover:bg-[#243B53]"
+                activeTab === "documents" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
             >
               <FileText size={18} />
@@ -1105,7 +1155,7 @@ export default function SavemyITApp() {
             <button
               onClick={() => setActiveTab("applications")}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "applications" || activeTab === "application-studio" ? "bg-[#159B78] text-white" : "text-gray-300 hover:bg-[#243B53]"
+                activeTab === "applications" || activeTab === "application-studio" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
             >
               <Briefcase size={18} />
@@ -1115,7 +1165,7 @@ export default function SavemyITApp() {
             <button
               onClick={() => setActiveTab("safety")}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "safety" ? "bg-[#159B78] text-white" : "text-gray-300 hover:bg-[#243B53]"
+                activeTab === "safety" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
             >
               <ShieldCheck size={18} />
@@ -1125,7 +1175,7 @@ export default function SavemyITApp() {
             <button
               onClick={() => setActiveTab("settings")}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "settings" ? "bg-[#159B78] text-white" : "text-gray-300 hover:bg-[#243B53]"
+                activeTab === "settings" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
             >
               <Settings size={18} />
@@ -1135,20 +1185,20 @@ export default function SavemyITApp() {
         </div>
 
         {/* Display Name and User Profile Card */}
-        <div className="p-4 border-t border-gray-700/50 bg-[#101D2E] flex items-center justify-between">
+        <div className="p-4 border-t border-ui-border bg-sidebar-footer flex items-center justify-between">
           <div className="flex items-center gap-3 truncate">
-            <div className="h-9 w-9 rounded-full bg-[#159B78] text-white font-bold flex items-center justify-center text-xs shadow">
+            <div className="h-9 w-9 rounded-full bg-accent text-on-accent font-bold flex items-center justify-center text-xs shadow">
               {userInitials}
             </div>
             <div className="truncate text-xs">
-              <p className="font-semibold text-gray-100 truncate">{displayName}</p>
-              <p className="text-gray-400 truncate">@{user.username || "scholar"}</p>
+              <p className="font-semibold text-muted truncate">{displayName}</p>
+              <p className="text-muted truncate">@{user.username || "scholar"}</p>
             </div>
           </div>
           <button
             onClick={handleLogout}
             title="Sign Out"
-            className="text-gray-400 hover:text-red-400 transition p-1"
+            className="text-muted hover:text-danger transition p-1"
           >
             <LogOut size={16} />
           </button>
@@ -1156,52 +1206,61 @@ export default function SavemyITApp() {
       </aside>
 
       {/* Main Content Area */}
-      <main className="flex-1 flex flex-col overflow-y-auto">
+      <main className="min-w-0 flex-1 flex flex-col overflow-y-auto">
         {/* Top Bar */}
-        <header className={`h-16 border-b px-8 flex items-center justify-between shrink-0 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
-          <div className="flex items-center gap-4">
+        <header className={`sticky top-0 z-30 min-h-16 border-b px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-3 shrink-0 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              aria-label="Open navigation menu"
+              aria-expanded={mobileNavOpen}
+              onClick={() => setMobileNavOpen(true)}
+              className="lg:hidden inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-surface-inset"
+            >
+              <Menu size={20} />
+            </button>
             <h1 className="text-lg font-semibold capitalize">
               {activeTab.replace("-", " ")}
             </h1>
-            <span className="text-xs bg-[#DDF4EB] text-[#159B78] font-medium px-2.5 py-0.5 rounded-full border border-[#159B78]/30">
-              Verified User
+            <span className="hidden sm:inline-flex text-xs bg-accent-soft text-accent-text font-medium px-2.5 py-0.5 rounded-full border border-accent/30">
+              Account active
             </span>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 sm:gap-4 min-w-0">
             {notification && (
               <div
                 className={`text-xs px-3 py-1.5 rounded-md border font-medium ${
                   notification.type === "error"
-                    ? "bg-red-50 text-red-700 border-red-200"
-                    : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                    ? "bg-danger-soft text-danger border-danger/30"
+                    : "bg-accent-soft text-accent-text border-accent/30"
                 }`}
               >
                 {notification.message}
               </div>
             )}
-            <div className="flex items-center gap-2 text-xs font-semibold">
-              <span className="text-gray-400">Signed in as:</span>
-              <span className="text-[#159B78] font-bold">{displayName}</span>
+            <div className="hidden sm:flex items-center gap-2 text-xs font-semibold min-w-0">
+              <span className="text-muted whitespace-nowrap">Signed in as:</span>
+              <span className="text-accent-text font-bold truncate max-w-40">{displayName}</span>
             </div>
           </div>
         </header>
 
         {/* Tab View Container */}
-        <div className="p-8 max-w-7xl w-full mx-auto space-y-6">
+        <div className="p-3 sm:p-5 lg:p-8 max-w-7xl w-full min-w-0 mx-auto space-y-5 sm:space-y-6">
           {/* TAB: DASHBOARD */}
           {activeTab === "dashboard" && (
             <div className="space-y-6">
-              <div className={`rounded-xl p-6 border shadow-sm flex items-center justify-between ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+              <div className={`rounded-xl p-6 border shadow-sm flex items-center justify-between ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <div>
                   <h2 className="text-xl font-bold">Welcome back, {displayName}</h2>
-                  <p className="text-sm text-gray-500 mt-1">
+                  <p className="text-sm text-muted mt-1">
                     Your personal agent has synchronized multi-disciplinary internship feeds and prepared your profile for automated application form filling.
                   </p>
                 </div>
                 <button
                   onClick={() => setActiveTab("opportunities")}
-                  className="bg-[#159B78] hover:bg-[#138768] text-white px-4 py-2 rounded-lg text-sm font-medium transition shadow-sm"
+                  className="bg-accent hover:bg-accent-hover text-on-accent px-4 py-2 rounded-lg text-sm font-medium transition shadow-sm"
                 >
                   Explore Live Opportunities
                 </button>
@@ -1209,31 +1268,31 @@ export default function SavemyITApp() {
 
               {/* Metrics */}
               <div className="grid grid-cols-4 gap-4">
-                <div className={`p-5 rounded-xl border shadow-sm ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
-                  <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Profile Status</p>
+                <div className={`p-5 rounded-xl border shadow-sm ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+                  <p className="text-xs font-semibold text-muted uppercase tracking-wider">Profile Status</p>
                   <p className="text-2xl font-bold mt-2">
                     {profile?.skills?.length ? "94%" : "40%"}
                   </p>
-                  <p className="text-xs text-emerald-500 mt-1 font-medium">
+                  <p className="text-xs text-accent-text mt-1 font-medium">
                     {profile?.skills?.length ? "All core sections completed" : "Add skills & qualifications"}
                   </p>
                 </div>
-                <div className={`p-5 rounded-xl border shadow-sm ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
-                  <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Discovered Roles</p>
+                <div className={`p-5 rounded-xl border shadow-sm ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+                  <p className="text-xs font-semibold text-muted uppercase tracking-wider">Discovered Roles</p>
                   <p className="text-2xl font-bold mt-2">{opportunities.length}</p>
-                  <p className="text-xs text-gray-400 mt-1">Live + Curated feeds</p>
+                  <p className="text-xs text-muted mt-1">Live + Curated feeds</p>
                 </div>
-                <div className={`p-5 rounded-xl border shadow-sm ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
-                  <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Applications Prepared</p>
+                <div className={`p-5 rounded-xl border shadow-sm ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+                  <p className="text-xs font-semibold text-muted uppercase tracking-wider">Applications Prepared</p>
                   <p className="text-2xl font-bold mt-2">{applications.length}</p>
-                  <p className="text-xs text-gray-400 mt-1">Under strict user control</p>
+                  <p className="text-xs text-muted mt-1">Under strict user control</p>
                 </div>
-                <div className={`p-5 rounded-xl border shadow-sm ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
-                  <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Submitted</p>
-                  <p className="text-2xl font-bold text-[#159B78] mt-2">
+                <div className={`p-5 rounded-xl border shadow-sm ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+                  <p className="text-xs font-semibold text-muted uppercase tracking-wider">Submitted</p>
+                  <p className="text-2xl font-bold text-accent-text mt-2">
                     {applications.filter((a) => a.status === "Submitted").length}
                   </p>
-                  <p className="text-xs text-emerald-500 mt-1 font-medium">Cryptographically sealed</p>
+                  <p className="text-xs text-accent-text mt-1 font-medium">Cryptographically sealed</p>
                 </div>
               </div>
             </div>
@@ -1242,76 +1301,76 @@ export default function SavemyITApp() {
           {/* TAB: PROFESSIONAL IDENTITY (EXPANDED FOR FORM AUTO-FILL) */}
           {activeTab === "profile" && profile && (
             <div className="space-y-6">
-              <div className={`p-6 rounded-xl border shadow-sm flex items-center justify-between ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+              <div className={`p-6 rounded-xl border shadow-sm flex items-center justify-between ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <div>
                   <h2 className="text-lg font-bold">Expanded Professional Identity Profile</h2>
-                  <p className="text-xs text-gray-400 mt-0.5">
+                  <p className="text-xs text-muted mt-0.5">
                     SavemyIT maps these verified facts into application forms, cover letters, and tailored Q&A answers.
                   </p>
                 </div>
-                <span className="text-xs bg-[#DDF4EB] text-emerald-800 font-semibold px-3 py-1 rounded-full border border-emerald-300">
+                <span className="text-xs bg-accent-soft text-accent-text font-semibold px-3 py-1 rounded-full border border-accent/30">
                   Form Auto-Fill Ready
                 </span>
               </div>
 
               {/* Personal Information & Nigerian-Specific Identifiers */}
-              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <h3 className="text-sm font-bold uppercase tracking-wider">A. Personal & Nigerian Identifiers</h3>
                 <div className="grid grid-cols-3 gap-4 text-xs">
                   <div>
-                    <span className="font-semibold text-gray-400 block mb-1">Full Legal Name</span>
+                    <span className="font-semibold text-muted block mb-1">Full Legal Name</span>
                     <input
                       type="text"
                       value={profile.full_name || ""}
                       onChange={(e) => setProfile({ ...profile, full_name: e.target.value })}
-                      className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                      className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     />
                   </div>
                   <div>
-                    <span className="font-semibold text-gray-400 block mb-1">State of Origin (Optional)</span>
+                    <span className="font-semibold text-muted block mb-1">State of Origin (Optional)</span>
                     <input
                       type="text"
                       placeholder="e.g. Ogun State"
                       value={profile.state_of_origin || ""}
                       onChange={(e) => setProfile({ ...profile, state_of_origin: e.target.value })}
-                      className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                      className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     />
                   </div>
                   <div>
-                    <span className="font-semibold text-gray-400 block mb-1">LGA of Origin</span>
+                    <span className="font-semibold text-muted block mb-1">LGA of Origin</span>
                     <input
                       type="text"
                       placeholder="e.g. Abeokuta South"
                       value={profile.lga_of_origin || ""}
                       onChange={(e) => setProfile({ ...profile, lga_of_origin: e.target.value })}
-                      className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                      className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     />
                   </div>
                   <div>
-                    <span className="font-semibold text-gray-400 block mb-1">Current State of Residence</span>
+                    <span className="font-semibold text-muted block mb-1">Current State of Residence</span>
                     <input
                       type="text"
                       value={profile.state_of_residence || ""}
                       onChange={(e) => setProfile({ ...profile, state_of_residence: e.target.value })}
-                      className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                      className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     />
                   </div>
                   <div>
-                    <span className="font-semibold text-gray-400 block mb-1">WhatsApp / Phone Number</span>
+                    <span className="font-semibold text-muted block mb-1">WhatsApp / Phone Number</span>
                     <input
                       type="text"
                       value={profile.phone || ""}
                       onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
-                      className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                      className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     />
                   </div>
                   <div>
-                    <span className="font-semibold text-gray-400 block mb-1">Nationality</span>
+                    <span className="font-semibold text-muted block mb-1">Nationality</span>
                     <input
                       type="text"
                       value={profile.nationality || "Nigerian"}
                       onChange={(e) => setProfile({ ...profile, nationality: e.target.value })}
-                      className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                      className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     />
                   </div>
                 </div>
@@ -1326,57 +1385,57 @@ export default function SavemyITApp() {
                     });
                     showToast("Personal identifiers saved successfully!");
                   }}
-                  className="bg-[#159B78] text-white text-xs px-3.5 py-1.5 rounded font-medium hover:bg-[#138768] transition"
+                  className="bg-accent text-on-accent text-xs px-3.5 py-1.5 rounded font-medium hover:bg-accent-hover transition"
                 >
                   Save Personal Info
                 </button>
               </div>
 
               {/* Academic Credentials */}
-              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <h3 className="text-sm font-bold uppercase tracking-wider">B. Academic Information & CGPA</h3>
                 <div className="space-y-2">
-                  {(profile.education || []).map((edu: any) => (
-                    <div key={edu.id} className={`p-3 rounded-lg border flex justify-between items-center text-xs ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-gray-50 border-gray-200"}`}>
+                  {(profile.education || []).map((edu) => (
+                    <div key={edu.id} className={`p-3 rounded-lg border flex justify-between items-center text-xs ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface-inset border-ui-border"}`}>
                       <div>
                         <p className="font-bold">{edu.institution}</p>
-                        <p className="text-gray-400">{edu.course} • Graduation: {edu.graduation_year} • CGPA: {edu.gpa || "N/A"}</p>
+                        <p className="text-muted">{edu.course} • Graduation: {edu.graduation_year} • CGPA: {edu.gpa || "N/A"}</p>
                       </div>
-                      <span className="text-[11px] bg-emerald-50 text-emerald-800 px-2 py-0.5 rounded font-medium">
+                      <span className="text-[11px] bg-accent-soft text-accent-text px-2 py-0.5 rounded font-medium">
                         {edu.provenance}
                       </span>
                     </div>
                   ))}
                 </div>
 
-                <div className={`p-4 rounded-lg border space-y-3 ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-gray-50 border-gray-200"}`}>
-                  <p className="text-xs font-bold text-gray-400">Add Academic Record:</p>
+                <div className={`p-4 rounded-lg border space-y-3 ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface-inset border-ui-border"}`}>
+                  <p className="text-xs font-bold text-muted">Add Academic Record:</p>
                   <div className="grid grid-cols-3 gap-3">
                     <input
                       type="text"
                       placeholder="Institution (e.g. University of Lagos)"
                       value={newEduInst}
                       onChange={(e) => setNewEduInst(e.target.value)}
-                      className={`px-3 py-1.5 border rounded text-xs ${theme === "dark" ? "bg-[#1A283C] border-gray-600" : "bg-white border-gray-200"}`}
+                      className={`px-3 py-1.5 border rounded text-xs ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}
                     />
                     <input
                       type="text"
                       placeholder="Course of Study (e.g. Accounting)"
                       value={newEduCourse}
                       onChange={(e) => setNewEduCourse(e.target.value)}
-                      className={`px-3 py-1.5 border rounded text-xs ${theme === "dark" ? "bg-[#1A283C] border-gray-600" : "bg-white border-gray-200"}`}
+                      className={`px-3 py-1.5 border rounded text-xs ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}
                     />
                     <input
                       type="text"
                       placeholder="Graduation Year (e.g. 2026)"
                       value={newEduYear}
                       onChange={(e) => setNewEduYear(e.target.value)}
-                      className={`px-3 py-1.5 border rounded text-xs ${theme === "dark" ? "bg-[#1A283C] border-gray-600" : "bg-white border-gray-200"}`}
+                      className={`px-3 py-1.5 border rounded text-xs ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}
                     />
                   </div>
                   <button
                     onClick={handleAddEducation}
-                    className="bg-[#14243A] text-white text-xs px-3 py-1.5 rounded font-medium hover:bg-[#243B53] transition"
+                    className="bg-sidebar text-on-accent text-xs px-3 py-1.5 rounded font-medium hover:bg-sidebar-hover transition"
                   >
                     Add Academic Record
                   </button>
@@ -1385,82 +1444,82 @@ export default function SavemyITApp() {
 
 
               {/* Skills Section - Core Skills & Competencies Manager */}
-              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold uppercase tracking-wider">C. Core Skills &amp; Competencies</h3>
-                  <button onClick={() => openAddSkillModal()} className="flex items-center gap-1.5 bg-[#159B78] text-white text-xs px-3.5 py-1.5 rounded-lg font-semibold hover:bg-[#138768] transition shadow-sm"><Plus size={13} /> Add Skill</button>
+                  <button onClick={() => openAddSkillModal()} className="flex items-center gap-1.5 bg-accent text-on-accent text-xs px-3.5 py-1.5 rounded-lg font-semibold hover:bg-accent-hover transition shadow-sm"><Plus size={13} /> Add Skill</button>
                 </div>
-                {skillRecords.length > 0 && (<div className="flex flex-wrap gap-1.5">{["All","Technical","Digital","Professional","Soft","Industry-specific","Languages","Other"].map(cat => (<button key={cat} onClick={() => setSkillFilter(cat)} className={`text-[11px] px-2.5 py-0.5 rounded-full font-medium border transition ${skillFilter === cat ? "bg-[#14243A] text-white border-[#14243A]" : theme === "dark" ? "border-gray-600 text-gray-300" : "border-gray-300 text-gray-500 hover:border-[#159B78]"}`}>{cat}</button>))}</div>)}
+                {skillRecords.length > 0 && (<div className="flex flex-wrap gap-1.5">{["All","Technical","Digital","Professional","Soft","Industry-specific","Languages","Other"].map(cat => (<button key={cat} onClick={() => setSkillFilter(cat)} className={`text-[11px] px-2.5 py-0.5 rounded-full font-medium border transition ${skillFilter === cat ? "bg-sidebar text-on-accent border-ui-border" : theme === "dark" ? "border-ui-border text-muted" : "border-ui-border text-muted hover:border-accent"}`}>{cat}</button>))}</div>)}
                 {skillRecords.length === 0 ? (
-                  <div className={`text-center py-10 rounded-xl border-2 border-dashed ${theme === "dark" ? "border-gray-700 text-gray-500" : "border-gray-200 text-gray-400"}`}>
+                  <div className={`text-center py-10 rounded-xl border-2 border-dashed ${theme === "dark" ? "border-ui-border text-muted" : "border-ui-border text-muted"}`}>
                     <Award size={32} className="mx-auto mb-2 opacity-30" />
                     <p className="text-sm font-medium">No skills added yet</p>
                     <p className="text-xs mt-1 mb-3">Add technical, professional and soft skills to improve opportunity matching</p>
-                    <button onClick={() => openAddSkillModal()} className="bg-[#159B78] text-white text-xs px-4 py-2 rounded-lg font-semibold hover:bg-[#138768] transition">+ Add Your First Skill</button>
+                    <button onClick={() => openAddSkillModal()} className="bg-accent text-on-accent text-xs px-4 py-2 rounded-lg font-semibold hover:bg-accent-hover transition">+ Add Your First Skill</button>
                   </div>
                 ) : (
                   <div className="space-y-2">
                     {skillRecords.filter(s => skillFilter === "All" || s.category === skillFilter).map(skill => (
-                      <div key={skill.id} className={`flex items-start justify-between p-3 rounded-lg border group transition ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-gray-50 border-gray-200"}`}>
+                      <div key={skill.id} className={`flex items-start justify-between p-3 rounded-lg border group transition ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface-inset border-ui-border"}`}>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-sm font-semibold">{skill.name}</span>
-                            {skill.is_core && <span className="text-[10px] bg-[#14243A] text-[#159B78] border border-[#159B78]/40 px-1.5 py-0.5 rounded font-bold uppercase">Core</span>}
-                            <span className={`text-[10px] px-2 py-0.5 rounded font-medium ${skill.proficiency === "Expert" ? "bg-purple-100 text-purple-800" : skill.proficiency === "Advanced" ? "bg-blue-100 text-blue-800" : skill.proficiency === "Intermediate" ? "bg-emerald-100 text-emerald-800" : "bg-gray-100 text-gray-700"}`}>{skill.proficiency}</span>
-                            <span className="text-[10px] text-gray-400 border border-gray-300 px-1.5 py-0.5 rounded">{skill.category}</span>
+                            {skill.is_core && <span className="text-[10px] bg-sidebar text-accent-text border border-accent/40 px-1.5 py-0.5 rounded font-bold uppercase">Core</span>}
+                            <span className={`text-[10px] px-2 py-0.5 rounded font-medium ${skill.proficiency === "Expert" ? "bg-info/10 text-info" : skill.proficiency === "Advanced" ? "bg-info/10 text-info" : skill.proficiency === "Intermediate" ? "bg-accent-soft text-accent-text" : "bg-surface-inset text-muted"}`}>{skill.proficiency}</span>
+                            <span className="text-[10px] text-muted border border-ui-border px-1.5 py-0.5 rounded">{skill.category}</span>
                           </div>
-                          {skill.context_description && <p className="text-[11px] text-gray-400 mt-1 truncate">{skill.context_description}</p>}
+                          {skill.context_description && <p className="text-[11px] text-muted mt-1 truncate">{skill.context_description}</p>}
                           <div className="flex items-center gap-2 mt-1">
-                            <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${skill.provenance_status === "verified" ? "bg-blue-100 text-blue-700" : skill.provenance_status === "evidence_uploaded" ? "bg-amber-100 text-amber-700" : "bg-gray-100 text-gray-500"}`}>{skill.provenance_status === "self_reported" ? "Self-reported" : skill.provenance_status === "evidence_uploaded" ? "Evidence attached" : skill.provenance_status === "verified" ? "Verified" : skill.provenance_status}</span>
-                            {skill.years_of_experience != null && <span className="text-[10px] text-gray-400">{skill.years_of_experience}yr{skill.years_of_experience !== 1 ? "s" : ""}</span>}
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${skill.provenance_status === "verified" ? "bg-info/10 text-info" : skill.provenance_status === "evidence_uploaded" ? "bg-warning-soft text-warning" : "bg-surface-inset text-muted"}`}>{skill.provenance_status === "self_reported" ? "Self-reported" : skill.provenance_status === "evidence_uploaded" ? "Evidence attached" : skill.provenance_status === "verified" ? "Verified" : skill.provenance_status}</span>
+                            {skill.years_of_experience != null && <span className="text-[10px] text-muted">{skill.years_of_experience}yr{skill.years_of_experience !== 1 ? "s" : ""}</span>}
                           </div>
                         </div>
                         <div className="flex items-center gap-1 ml-2 opacity-0 group-hover:opacity-100 transition">
-                          <button onClick={() => openEditSkillModal(skill)} className="text-xs text-gray-400 hover:text-[#159B78] px-2 py-1 rounded">Edit</button>
-                          <button onClick={() => handleDeleteSkill(skill.id)} className="text-xs text-gray-400 hover:text-red-500 px-2 py-1 rounded"><Trash2 size={12} /></button>
+                          <button onClick={() => openEditSkillModal(skill)} className="text-xs text-muted hover:text-accent-text px-2 py-1 rounded">Edit</button>
+                          <button onClick={() => handleDeleteSkill(skill.id)} className="text-xs text-muted hover:text-danger px-2 py-1 rounded"><Trash2 size={12} /></button>
                         </div>
                       </div>
                     ))}
                   </div>
                 )}
-                <div className="pt-2"><p className="text-[11px] text-gray-400 font-medium mb-2">Quick-add common skills:</p><div className="flex flex-wrap gap-1.5">{["Python","SQL","Excel","Communication","Leadership","Teamwork","Problem-solving","Microsoft Office","Data Analysis","Research","Project Management","Financial Modeling","AutoCAD","Legal Research","Public Health"].map(suggestion => { const already = skillRecords.some(s => s.name.toLowerCase() === suggestion.toLowerCase()); return (<button key={suggestion} onClick={() => !already && openAddSkillModal({ name: suggestion })} disabled={already} className={`text-[11px] px-2.5 py-1 rounded-full border font-medium transition ${already ? "opacity-40 cursor-not-allowed bg-emerald-50 text-emerald-700 border-emerald-200" : "border-gray-200 text-gray-500 hover:border-[#159B78] hover:text-[#159B78]"}`}>{already ? "++ " : "+ "}{suggestion}</button>); })}</div></div>
+                <div className="pt-2"><p className="text-[11px] text-muted font-medium mb-2">Quick-add common skills:</p><div className="flex flex-wrap gap-1.5">{["Python","SQL","Excel","Communication","Leadership","Teamwork","Problem-solving","Microsoft Office","Data Analysis","Research","Project Management","Financial Modeling","AutoCAD","Legal Research","Public Health"].map(suggestion => { const already = skillRecords.some(s => s.name.toLowerCase() === suggestion.toLowerCase()); return (<button key={suggestion} onClick={() => !already && openAddSkillModal({ name: suggestion })} disabled={already} className={`text-[11px] px-2.5 py-1 rounded-full border font-medium transition ${already ? "opacity-40 cursor-not-allowed bg-accent-soft text-accent-text border-accent/30" : "border-ui-border text-muted hover:border-accent hover:text-accent-text"}`}>{already ? "++ " : "+ "}{suggestion}</button>); })}</div></div>
               </div>
 
               {/* D. Social & Professional Profile Intelligence */}
-              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <div className="flex items-center justify-between">
                   <div>
                     <h3 className="text-sm font-bold uppercase tracking-wider">D. Social &amp; Professional Profiles</h3>
-                    <p className="text-[11px] text-gray-400 mt-0.5">Link your professional profiles. SavemyIT will request your permission before analysing any profile.</p>
+                    <p className="text-[11px] text-muted mt-0.5">Link your professional profiles. SavemyIT will request your permission before analysing any profile.</p>
                   </div>
-                  <button onClick={() => setShowSocialModal(true)} className="flex items-center gap-1.5 bg-[#159B78] text-white text-xs px-3.5 py-1.5 rounded-lg font-semibold hover:bg-[#138768] transition shadow-sm">
+                  <button onClick={() => setShowSocialModal(true)} className="flex items-center gap-1.5 bg-accent text-on-accent text-xs px-3.5 py-1.5 rounded-lg font-semibold hover:bg-accent-hover transition shadow-sm">
                     <Plus size={13} /> Add Profile
                   </button>
                 </div>
 
                 {socialProfiles.length === 0 ? (
-                  <div className={`text-center py-10 rounded-xl border-2 border-dashed ${theme === "dark" ? "border-gray-700 text-gray-500" : "border-gray-200 text-gray-400"}`}>
+                  <div className={`text-center py-10 rounded-xl border-2 border-dashed ${theme === "dark" ? "border-ui-border text-muted" : "border-ui-border text-muted"}`}>
                     <Link size={28} className="mx-auto mb-2 opacity-30" />
                     <p className="text-sm font-medium">No social profiles linked</p>
                     <p className="text-xs mt-1 mb-3">Link your LinkedIn, GitHub, or other profiles to help SavemyIT understand your professional background.</p>
-                    <button onClick={() => setShowSocialModal(true)} className="bg-[#159B78] text-white text-xs px-4 py-2 rounded-lg font-semibold hover:bg-[#138768] transition">+ Link Your First Profile</button>
+                    <button onClick={() => setShowSocialModal(true)} className="bg-accent text-on-accent text-xs px-4 py-2 rounded-lg font-semibold hover:bg-accent-hover transition">+ Link Your First Profile</button>
                   </div>
                 ) : (
                   <div className="space-y-2">
                     {socialProfiles.map(sp => (
-                      <div key={sp.id} className={`flex items-start justify-between p-3 rounded-lg border group transition ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-gray-50 border-gray-200"}`}>
+                      <div key={sp.id} className={`flex items-start justify-between p-3 rounded-lg border group transition ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface-inset border-ui-border"}`}>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-sm font-semibold">{sp.platform}</span>
                             {socialConnectionStateBadge(sp.connection_state)}
-                            {sp.username && <span className="text-[11px] text-gray-400">@{sp.username}</span>}
+                            {sp.username && <span className="text-[11px] text-muted">@{sp.username}</span>}
                           </div>
-                          <a href={sp.url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-[#159B78] hover:underline truncate block mt-0.5">{sp.url}</a>
+                          <a href={sp.url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-accent-text hover:underline truncate block mt-0.5">{sp.url}</a>
                           {sp.consent_given && sp.consent_given_at && (
-                            <p className="text-[10px] text-gray-400 mt-1">Consent granted {new Date(sp.consent_given_at).toLocaleDateString()}</p>
+                            <p className="text-[10px] text-muted mt-1">Consent granted {new Date(sp.consent_given_at).toLocaleDateString()}</p>
                           )}
                           {sp.connection_state === "awaiting_permission" && (
-                            <p className="text-[10px] text-amber-600 mt-1 bg-amber-50 px-2 py-1 rounded">Analysis requires platform API credentials. You will be notified when this becomes available.</p>
+                            <p className="text-[10px] text-warning mt-1 bg-warning-soft px-2 py-1 rounded">Analysis requires platform API credentials. You will be notified when this becomes available.</p>
                           )}
                         </div>
                         <div className="flex items-center gap-1 ml-3 shrink-0">
@@ -1468,12 +1527,12 @@ export default function SavemyITApp() {
                             <button
                               onClick={() => handleGrantSocialConsent(sp.id)}
                               disabled={socialConsentPending === sp.id}
-                              className="text-[11px] bg-amber-50 text-amber-700 border border-amber-200 px-2 py-1 rounded font-medium hover:bg-amber-100 transition"
+                              className="text-[11px] bg-warning-soft text-warning border border-warning/30 px-2 py-1 rounded font-medium hover:bg-warning-soft transition"
                             >
                               {socialConsentPending === sp.id ? "..." : "Grant Consent"}
                             </button>
                           )}
-                          <button onClick={() => handleDeleteSocialProfile(sp.id, sp.platform)} className="opacity-0 group-hover:opacity-100 text-xs text-gray-400 hover:text-red-500 px-2 py-1 rounded transition">
+                          <button onClick={() => handleDeleteSocialProfile(sp.id, sp.platform)} className="opacity-0 group-hover:opacity-100 text-xs text-muted hover:text-danger px-2 py-1 rounded transition">
                             <Trash2 size={12} />
                           </button>
                         </div>
@@ -1481,7 +1540,7 @@ export default function SavemyITApp() {
                     ))}
                   </div>
                 )}
-                <p className="text-[10px] text-gray-400 border-t pt-3">
+                <p className="text-[10px] text-muted border-t pt-3">
                   SavemyIT never stores your social media passwords. Analysis only begins after you grant explicit consent and platform API access is configured.
                 </p>
               </div>
@@ -1491,22 +1550,22 @@ export default function SavemyITApp() {
           {/* TAB: OPPORTUNITY FINDER (FIXED REAL SEARCH BUTTON, DISCIPLINE FILTER & LOCATION DROPDOWNS) */}
           {activeTab === "opportunities" && (
             <div className="space-y-6">
-              <div className={`p-5 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+              <div className={`p-5 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <MapPin className="text-[#159B78]" size={18} />
+                    <MapPin className="text-accent-text" size={18} />
                     <span className="text-sm font-bold">Nigeria & Global Multi-Disciplinary Search</span>
                   </div>
                   <button
                     onClick={handleUseCurrentLocation}
-                    className="text-xs bg-emerald-50 text-[#159B78] border border-[#159B78]/40 hover:bg-[#159B78] hover:text-white px-3 py-1.5 rounded-lg font-semibold transition flex items-center gap-1.5 shadow-sm"
+                    className="text-xs bg-accent-soft text-accent-text border border-accent/40 hover:bg-accent hover:text-foreground px-3 py-1.5 rounded-lg font-semibold transition flex items-center gap-1.5 shadow-sm"
                   >
                     <Navigation size={13} /> Use My Current Location
                   </button>
                 </div>
 
                 {geoStatus && (
-                  <p className="text-[11px] text-gray-400 bg-gray-500/10 p-2 rounded border border-gray-500/20">
+                  <p className="text-[11px] text-muted bg-surface-inset p-2 rounded border border-ui-border">
                     {geoStatus}
                   </p>
                 )}
@@ -1514,13 +1573,13 @@ export default function SavemyITApp() {
                 {/* Search Bar + Discipline Selector */}
                 <div className="grid grid-cols-2 gap-3">
                   <div className="relative">
-                    <Search className="absolute left-3.5 top-2.5 text-gray-400" size={16} />
+                    <Search className="absolute left-3.5 top-2.5 text-muted" size={16} />
                     <input
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Role title or company (e.g. Advisory, Agronomy, Engineering)..."
-                      className={`w-full pl-10 pr-4 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                      className={`w-full pl-10 pr-4 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     />
                   </div>
 
@@ -1528,7 +1587,7 @@ export default function SavemyITApp() {
                     <select
                       value={selectedDiscipline}
                       onChange={(e) => setSelectedDiscipline(e.target.value)}
-                      className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                      className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     >
                       {DISCIPLINES.map((d) => (
                         <option key={d} value={d}>{d}</option>
@@ -1540,11 +1599,11 @@ export default function SavemyITApp() {
                 {/* Dependent Cascading Location Dropdowns */}
                 <div className="grid grid-cols-3 gap-3">
                   <div>
-                    <label className="text-[11px] font-semibold text-gray-400 block mb-1">Country</label>
+                    <label className="text-[11px] font-semibold text-muted block mb-1">Country</label>
                     <select
                       value={selectedCountry}
                       onChange={(e) => handleCountryChange(e.target.value)}
-                      className={`w-full px-3 py-1.5 border rounded-lg text-xs ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                      className={`w-full px-3 py-1.5 border rounded-lg text-xs ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     >
                       <option value="">All Countries</option>
                       {Object.keys(locationTree).map((c) => (
@@ -1554,12 +1613,12 @@ export default function SavemyITApp() {
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-semibold text-gray-400 block mb-1">State / Region</label>
+                    <label className="text-[11px] font-semibold text-muted block mb-1">State / Region</label>
                     <select
                       value={selectedRegion}
                       disabled={!selectedCountry}
                       onChange={(e) => handleRegionChange(e.target.value)}
-                      className={`w-full px-3 py-1.5 border rounded-lg text-xs disabled:opacity-50 ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                      className={`w-full px-3 py-1.5 border rounded-lg text-xs disabled:opacity-50 ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     >
                       <option value="">All Regions</option>
                       {selectedCountry &&
@@ -1570,12 +1629,12 @@ export default function SavemyITApp() {
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-semibold text-gray-400 block mb-1">City</label>
+                    <label className="text-[11px] font-semibold text-muted block mb-1">City</label>
                     <select
                       value={selectedCity}
                       disabled={!selectedRegion}
                       onChange={(e) => handleCityChange(e.target.value)}
-                      className={`w-full px-3 py-1.5 border rounded-lg text-xs disabled:opacity-50 ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                      className={`w-full px-3 py-1.5 border rounded-lg text-xs disabled:opacity-50 ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     >
                       <option value="">All Cities</option>
                       {selectedCountry &&
@@ -1590,33 +1649,52 @@ export default function SavemyITApp() {
                 {/* WORKING SEARCH BUTTON TRIGGER */}
 
                 {/* Undergraduate-only filter toggle (Issue 8) */}
-                <div className="flex items-center gap-3 py-2 px-3 rounded-lg bg-emerald-50 border border-emerald-200">
+                <div className="flex items-center gap-3 py-2 px-3 rounded-lg bg-accent-soft border border-accent/30">
                   <label className="flex items-center gap-2 cursor-pointer select-none">
                     <div
                       onClick={() => { setUndergraduateOnly(v => !v); }}
-                      className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${undergraduateOnly ? "bg-[#159B78]" : "bg-gray-300"}`}
+                      className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${undergraduateOnly ? "bg-accent" : "bg-surface-inset"}`}
                     >
-                      <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${undergraduateOnly ? "translate-x-5" : "translate-x-1"}`} />
+                      <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-surface shadow transition-transform ${undergraduateOnly ? "translate-x-5" : "translate-x-1"}`} />
                     </div>
-                    <span className="text-xs font-semibold text-[#159B78]">Undergraduate Internships Only</span>
+                    <span className="text-xs font-semibold text-accent-text">Undergraduate Internships Only</span>
                   </label>
-                  <span className="text-[11px] text-gray-500 flex-1">Restrict results to SIWES placements and undergraduate internships. Toggle off to see all opportunity types.</span>
+                  <span className="text-[11px] text-muted flex-1">Restrict results to SIWES placements and undergraduate internships. Toggle off to see all opportunity types.</span>
                 </div>
-                <div className="flex justify-between items-center pt-2 border-t border-gray-500/20">
-                  <div className="text-xs text-gray-400">
+                <div className="grid grid-cols-2 gap-3 items-end">
+                  <label className="text-xs font-semibold">
+                    Listing status
+                    <select
+                      value={availabilityFilter}
+                      onChange={(e) => setAvailabilityFilter(e.target.value)}
+                      className={`mt-1 w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
+                    >
+                      <option value="verified">Verified employer sources</option>
+                      <option value="all">All records, including unverified</option>
+                      <option value="open">Currently open</option>
+                      <option value="evergreen_program">Evergreen programmes</option>
+                      <option value="evergreen_portal">Career portals</option>
+                      <option value="closed">Closed programmes</option>
+                      <option value="unverified">Unverified listings</option>
+                    </select>
+                  </label>
+                  <p className="text-xs text-muted pb-2">Open roles and evergreen sources are labeled separately. Confirm eligibility and availability on the employer page.</p>
+                </div>
+                <div className="flex justify-between items-center pt-2 border-t border-ui-border">
+                  <div className="text-xs text-muted">
                     {lastSearchTime && `Last search executed at ${lastSearchTime}`}
                   </div>
                   <div className="flex gap-2">
                     <button
                       onClick={handleClearFilters}
-                      className="px-3 py-1.5 border rounded-lg text-xs hover:bg-gray-500/10 transition"
+                      className="px-3 py-1.5 border rounded-lg text-xs hover:bg-surface-inset transition"
                     >
                       Clear Filters
                     </button>
                     <button
                       onClick={handleSearchOpportunities}
                       disabled={searchLoading}
-                      className="bg-[#159B78] hover:bg-[#138768] text-white text-xs px-5 py-2 rounded-lg font-semibold transition flex items-center gap-1.5 shadow-sm"
+                      className="bg-accent hover:bg-accent-hover text-on-accent text-xs px-5 py-2 rounded-lg font-semibold transition flex items-center gap-1.5 shadow-sm"
                     >
                       {searchLoading ? (
                         <>
@@ -1633,54 +1711,83 @@ export default function SavemyITApp() {
               </div>
 
               {/* Opportunities Grid / Empty States */}
-              {opportunities.length === 0 ? (
-                <div className={`p-12 rounded-xl border text-center space-y-3 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
-                  <AlertTriangle className="mx-auto text-amber-500" size={32} />
-                  <h3 className="text-base font-bold">No opportunities found for your search.</h3>
-                  <p className="text-xs text-gray-400 max-w-md mx-auto">
-                    Try broadening your search query, selecting "All Disciplines", or clearing city constraints to view nationwide and global opportunities.
+              {opportunitiesLoading ? (
+                <div role="status" className={`p-8 rounded-xl border text-center text-sm text-muted ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+                  Checking official employer pages and live opportunity sources…
+                </div>
+              ) : opportunityError ? (
+                <div role="alert" className={`p-8 rounded-xl border text-center space-y-3 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+                  <AlertTriangle className="mx-auto text-warning" size={28} />
+                  <h3 className="text-base font-bold">Opportunity sources are unavailable</h3>
+                  <p className="text-xs text-muted">{opportunityError} Saved source links remain in your account; no sample listings are substituted.</p>
+                  <button onClick={handleSearchOpportunities} className="bg-accent text-on-accent text-xs px-4 py-2 rounded-lg font-semibold">Try again</button>
+                </div>
+              ) : visibleOpportunities.length === 0 ? (
+                <div className={`p-12 rounded-xl border text-center space-y-3 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+                  <AlertTriangle className="mx-auto text-warning" size={32} />
+                  <h3 className="text-base font-bold">{availabilityFilter === "all" ? "No source listings found for your search." : `No ${availabilityLabels[availabilityFilter]?.toLowerCase() || "matching"} records found.`}</h3>
+                  <p className="text-xs text-muted max-w-md mx-auto">
+                    The source may have no matching listings right now. Broaden your search or clear location constraints. SavemyIT does not substitute demo records for unavailable feeds.
                   </p>
                   <button
                     onClick={handleClearFilters}
-                    className="bg-[#14243A] text-white text-xs px-4 py-2 rounded-lg font-semibold hover:bg-[#243B53] transition"
+                    className="bg-sidebar text-on-accent text-xs px-4 py-2 rounded-lg font-semibold hover:bg-sidebar-hover transition"
                   >
                     Reset All Filters
                   </button>
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-4">
-                  {opportunities.map((opp) => (
+                  {visibleOpportunities.map((opp) => (
                     <div
                       key={opp.id}
-                      className={`p-6 rounded-xl border shadow-sm flex flex-col justify-between hover:border-[#159B78]/60 transition ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}
+                      className={`min-w-0 p-5 sm:p-6 rounded-xl border shadow-sm flex flex-col justify-between hover:border-accent/60 transition ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}
                     >
                       <div>
                         <div className="flex justify-between items-start">
-                          <span className="text-[11px] font-semibold text-emerald-800 bg-[#DDF4EB] px-2 py-0.5 rounded-full border border-[#159B78]/20">
+                          <span className="text-[11px] font-semibold text-accent-text bg-accent-soft px-2 py-0.5 rounded-full border border-accent/20">
                             {opp.industry}
                           </span>
-                          <span className="text-xs text-gray-400 font-medium">{opp.deadline || "Open"}</span>
+                          <span className="text-xs text-muted font-medium">{opp.deadline && opp.deadline !== "Not provided by source" ? `Closes ${opp.deadline}` : "No deadline stated"}</span>
                         </div>
+                        <span className={`inline-flex mt-2 text-[10px] font-semibold px-2 py-1 rounded-full ${getAvailabilityStatus(opp) === "open" ? "bg-success-soft text-success" : getAvailabilityStatus(opp).startsWith("evergreen_") ? "bg-info/10 text-info" : getAvailabilityStatus(opp) === "closed" ? "bg-warning-soft text-warning" : "bg-surface-inset text-muted"}`}>
+                          {availabilityLabels[getAvailabilityStatus(opp)]}
+                        </span>
                         <h3 className="text-base font-bold mt-2">{opp.title}</h3>
-                        <p className="text-sm font-medium text-gray-400">{opp.organization} • {opp.location}</p>
-                        <p className="text-xs text-gray-400 mt-2 line-clamp-2 leading-relaxed">{opp.description}</p>
+                        <a href={opp.discovery_metadata?.original_post_url || opp.url} target="_blank" rel="noreferrer" className="inline-flex mt-1 text-xs font-semibold text-accent-text hover:underline">{opp.source || "Original source"} <ExternalLink size={12} className="ml-1" /></a>
+                        <p className="text-sm font-medium text-muted">{opp.organization} • {opp.location}</p>
+                        <p className="text-xs text-muted mt-2 line-clamp-2 leading-relaxed">{opp.description}</p>
+                        <p className="text-xs text-muted mt-2">
+                          Eligibility: {opp.eligible_levels?.length ? opp.eligible_levels.join(", ") : "Check the employer listing"}
+                        </p>
+                        {opp.requirements?.length ? (
+                          <p className="text-xs text-muted mt-1 line-clamp-2">Employer requirements: {opp.requirements.slice(0, 2).join(" ")}</p>
+                        ) : null}
                         <div className="flex flex-wrap gap-1 mt-3">
-                          {opp.preferred_skills.slice(0, 3).map((s: string) => (
-                            <span key={s} className="text-[10px] bg-gray-500/10 px-2 py-0.5 rounded">
+                          {(opp.preferred_skills || []).slice(0, 3).map((s: string) => (
+                            <span key={s} className="text-[10px] bg-surface-inset px-2 py-0.5 rounded">
                               {s}
                             </span>
                           ))}
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between mt-4 pt-4 border-t border-gray-500/10">
-                        <span className="text-xs font-semibold text-[#159B78]">{opp.compensation}</span>
-                        <button
-                          onClick={() => handleSelectOpportunity(opp)}
-                          className="text-xs bg-[#14243A] hover:bg-[#243B53] text-white px-3.5 py-1.5 rounded-lg font-medium transition"
-                        >
-                          Inspect & Auto-Fill
-                        </button>
+                      <div className="flex items-center justify-between mt-4 pt-4 border-t border-ui-border">
+                        <span className="text-xs font-semibold text-accent-text">{opp.compensation || "Compensation not stated"}</span>
+                        {getAvailabilityStatus(opp).startsWith("evergreen_") ? (
+                          <a href={opp.url} target="_blank" rel="noreferrer" className="text-xs bg-sidebar hover:bg-sidebar-hover text-on-accent px-3.5 py-2 rounded-lg font-medium transition">{getAvailabilityStatus(opp) === "evergreen_portal" ? "Open careers portal" : opp.url.includes("forms.office.com") ? "Open official application form" : "Open programme details"}</a>
+                        ) : getAvailabilityStatus(opp) === "closed" ? (
+                          <span className="text-xs text-muted">Applications closed</span>
+                        ) : getAvailabilityStatus(opp) === "unverified" ? (
+                          <a href={opp.discovery_metadata?.original_post_url || opp.url} target="_blank" rel="noreferrer" className="text-xs bg-sidebar hover:bg-sidebar-hover text-on-accent px-3.5 py-2 rounded-lg font-medium transition">Review original listing</a>
+                        ) : (
+                          <button
+                            onClick={() => handleSelectOpportunity(opp)}
+                            className="text-xs bg-sidebar hover:bg-sidebar-hover text-on-accent px-3.5 py-2 rounded-lg font-medium transition"
+                          >
+                            Inspect & Auto-Fill
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -1694,43 +1801,43 @@ export default function SavemyITApp() {
             <div className="space-y-6">
               <button
                 onClick={() => setActiveTab("opportunities")}
-                className="text-xs text-gray-400 hover:text-white font-medium flex items-center gap-1"
+                className="text-xs text-muted hover:text-foreground font-medium flex items-center gap-1"
               >
                 ← Back to Opportunity Finder
               </button>
 
               <div className="grid grid-cols-3 gap-6">
-                <div className={`col-span-2 p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+                <div className={`col-span-2 p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                   <div>
-                    <span className="text-xs font-semibold text-[#159B78] uppercase">{selectedOpp.organization}</span>
+                    <span className="text-xs font-semibold text-accent-text uppercase">{selectedOpp.organization}</span>
                     <h2 className="text-xl font-bold mt-1">{selectedOpp.title}</h2>
-                    <p className="text-sm text-gray-400 mt-1">
+                    <p className="text-sm text-muted mt-1">
                       {selectedOpp.location} • {selectedOpp.duration} • Deadline: {selectedOpp.deadline}
                     </p>
                   </div>
 
                   <div>
-                    <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">Description</h4>
-                    <p className="text-sm leading-relaxed text-gray-300">{selectedOpp.description}</p>
+                    <h4 className="text-xs font-semibold text-muted uppercase tracking-wider mb-2">Description</h4>
+                    <p className="text-sm leading-relaxed text-muted">{selectedOpp.description}</p>
                   </div>
 
                   {/* AUTOMATIC APPLICATION FORM MAPPING ASSISTANT */}
                   {/* AUTOMATIC APPLICATION FORM MAPPING ASSISTANT - with contextual Add to Profile */}
-                  <div className={`p-4 rounded-xl border space-y-3 ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-emerald-50/50 border-emerald-200"}`}>
+                  <div className={`p-4 rounded-xl border space-y-3 ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-accent-soft border-accent/30"}`}>
                     <div className="flex justify-between items-center">
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-[#159B78]">Application Readiness</h4>
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-accent-text">Application Readiness</h4>
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-emerald-600">{formPrepResult?.completeness_percentage ?? 90}% Ready</span>
-                        <button onClick={refreshOpportunityAssessment} disabled={skillsLoading} className="text-[10px] text-gray-400 hover:text-[#159B78] flex items-center gap-1 transition"><RefreshCw size={10} className={skillsLoading ? "animate-spin" : ""} /> Refresh</button>
+                        <span className="text-xs font-bold text-accent-text">{formPrepResult?.completeness_percentage ?? 90}% Ready</span>
+                        <button onClick={refreshOpportunityAssessment} disabled={skillsLoading} className="text-[10px] text-muted hover:text-accent-text flex items-center gap-1 transition"><RefreshCw size={10} className={skillsLoading ? "animate-spin" : ""} /> Refresh</button>
                       </div>
                     </div>
                     <div className="space-y-2 text-xs">
-                      {formPrepResult?.mapped_fields?.map((field: any) => (
-                        <div key={field.field_name} className={`p-2.5 rounded border ${field.is_missing ? "bg-red-50/20 border-red-300" : "bg-white/10 border-gray-500/20"}`}>
+                      {formPrepResult?.mapped_fields?.map((field) => (
+                        <div key={field.field_name} className={`p-2.5 rounded border ${field.is_missing ? "bg-danger-soft border-danger/30" : "bg-surface/10 border-ui-border"}`}>
                           <div className="flex justify-between items-start gap-2">
                             <div className="flex-1">
                               <span className="font-semibold block">{field.field_label}</span>
-                              <span className="text-gray-400 font-mono text-[11px]">{field.prefilled_value || <em className="not-italic text-red-400">Missing from profile</em>}</span>
+                              <span className="text-muted font-mono text-[11px]">{field.prefilled_value || <em className="not-italic text-danger">Missing from profile</em>}</span>
                             </div>
                             {field.is_missing ? (
                               <button
@@ -1741,10 +1848,10 @@ export default function SavemyITApp() {
                                   else if (["institution","course","graduation_year","current_level"].includes(field.field_name)) { openContextModal("education", field.field_label); }
                                   else { setActiveTab("profile"); }
                                 }}
-                                className="text-[10px] bg-[#159B78] text-white px-2.5 py-1 rounded font-semibold hover:bg-[#138768] transition whitespace-nowrap flex-shrink-0"
+                                className="text-[10px] bg-accent text-on-accent px-2.5 py-1 rounded font-semibold hover:bg-accent-hover transition whitespace-nowrap flex-shrink-0"
                               >+ Add {field.field_label}</button>
                             ) : (
-                              <span className="text-[10px] px-2 py-0.5 rounded font-medium bg-emerald-100 text-emerald-800 whitespace-nowrap flex-shrink-0">✓ {field.source_provenance}</span>
+                              <span className="text-[10px] px-2 py-0.5 rounded font-medium bg-accent-soft text-accent-text whitespace-nowrap flex-shrink-0">✓ {field.source_provenance}</span>
                             )}
                           </div>
                         </div>
@@ -1753,43 +1860,43 @@ export default function SavemyITApp() {
                   </div>
 
                   <div className="pt-2 flex gap-3">
-                    <button onClick={() => handleCreateApp(selectedOpp.id)} className="bg-[#159B78] hover:bg-[#138768] text-white px-5 py-2.5 rounded-lg text-sm font-semibold transition shadow-sm">Prepare Tailored Application &amp; Cover Letter</button>
-                    <a href={selectedOpp.url} target="_blank" rel="noreferrer" className="border border-gray-500/30 text-xs px-4 py-2.5 rounded-lg font-semibold flex items-center gap-1.5 hover:bg-gray-500/10 transition">View Original Listing <ExternalLink size={13} /></a>
+                    <button onClick={() => handleCreateApp(selectedOpp.id)} className="bg-accent hover:bg-accent-hover text-on-accent px-5 py-2.5 rounded-lg text-sm font-semibold transition shadow-sm">Prepare Tailored Application &amp; Cover Letter</button>
+                    <a href={selectedOpp.url} target="_blank" rel="noreferrer" className="border border-ui-border text-xs px-4 py-2.5 rounded-lg font-semibold flex items-center gap-1.5 hover:bg-surface-inset transition">View Original Listing <ExternalLink size={13} /></a>
                   </div>
                 </div>
 
                 {/* Match Evaluation with Missing Skills Add-to-Profile */}
-                <div className={`p-6 rounded-xl border shadow-sm space-y-5 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+                <div className={`p-6 rounded-xl border shadow-sm space-y-5 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                   <h3 className="text-sm font-bold uppercase tracking-wider">Algorithmic Fit Assessment</h3>
                   {matchResult ? (
                     <div className="space-y-4">
                       <div className="flex items-center gap-3">
-                        <div className="text-3xl font-extrabold text-[#159B78]">{matchResult.overall_match_percentage}%</div>
-                        <span className="text-xs text-gray-400 font-medium">Estimated Match Score</span>
+                        <div className="text-3xl font-extrabold text-accent-text">{matchResult.overall_match_percentage}%</div>
+                        <span className="text-xs text-muted font-medium">Estimated Match Score</span>
                       </div>
-                      <div className="text-xs text-gray-400 bg-gray-500/10 p-3 rounded-lg border border-gray-500/10 leading-relaxed">{matchResult.explanation}</div>
+                      <div className="text-xs text-muted bg-surface-inset p-3 rounded-lg border border-ui-border leading-relaxed">{matchResult.explanation}</div>
                       {matchResult.skills_match.length > 0 && (
                         <div>
                           <p className="text-xs font-semibold mb-1.5">Matching Competencies</p>
                           <div className="flex flex-wrap gap-1">
-                            {matchResult.skills_match.map((s: string) => (<span key={s} className="text-[11px] bg-[#DDF4EB] text-emerald-800 px-2 py-0.5 rounded font-medium">&#10003; {s}</span>))}
+                            {matchResult.skills_match.map((s: string) => (<span key={s} className="text-[11px] bg-accent-soft text-accent-text px-2 py-0.5 rounded font-medium">&#10003; {s}</span>))}
                           </div>
                         </div>
                       )}
                       {matchResult.missing_skills && matchResult.missing_skills.length > 0 && (
                         <div>
-                          <p className="text-xs font-semibold text-red-500 mb-1.5">Missing Skills — Add to Profile</p>
+                          <p className="text-xs font-semibold text-danger mb-1.5">Missing Skills — Add to Profile</p>
                           <div className="flex flex-wrap gap-1.5">
                             {matchResult.missing_skills.map((s: string) => (
-                              <button key={s} onClick={() => openAddSkillModal({ name: s, category: "Technical" })} className="text-[11px] bg-red-50 text-red-700 border border-red-200 px-2.5 py-1 rounded font-medium hover:bg-[#159B78] hover:text-white hover:border-[#159B78] transition">+ Add {s}</button>
+                              <button key={s} onClick={() => openAddSkillModal({ name: s, category: "Technical" })} className="text-[11px] bg-danger-soft text-danger border border-danger/30 px-2.5 py-1 rounded font-medium hover:bg-accent hover:text-foreground hover:border-accent transition">+ Add {s}</button>
                             ))}
                           </div>
-                          <p className="text-[10px] text-gray-400 mt-1.5">Adding missing skills saves them to your Professional Identity and re-evaluates your fit score.</p>
+                          <p className="text-[10px] text-muted mt-1.5">Adding missing skills saves them to your Professional Identity and re-evaluates your fit score.</p>
                         </div>
                       )}
                     </div>
                   ) : (
-                    <p className="text-xs text-gray-400">Evaluating match...</p>
+                    <p className="text-xs text-muted">Evaluating match...</p>
                   )}
                 </div>
               </div>
@@ -1798,10 +1905,10 @@ export default function SavemyITApp() {
 
           {/* TAB: INTERNSHIP PREFERENCES (MULTI-LOCATION REMOVABLE CHIPS) */}
           {activeTab === "preferences" && profile && (
-            <div className={`p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+            <div className={`p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
               <div>
                 <h2 className="text-lg font-bold">Internship Multi-Location Preferences</h2>
-                <p className="text-xs text-gray-400 mt-0.5">
+                <p className="text-xs text-muted mt-0.5">
                   Configure multiple target locations (e.g. resident in Abeokuta, targeting Lagos/London, open to remote and relocation).
                 </p>
               </div>
@@ -1810,15 +1917,15 @@ export default function SavemyITApp() {
               <div className="space-y-2">
                 <p className="text-xs font-bold">Active Internship Targets:</p>
                 <div className="flex flex-wrap gap-2">
-                  {(profile.preferences?.locations || []).map((loc: any, idx: number) => (
+                  {(profile.preferences?.locations || []).map((loc, idx) => (
                     <span
                       key={idx}
-                      className="text-xs bg-[#DDF4EB] text-emerald-900 border border-emerald-300 px-3 py-1.5 rounded-full font-medium flex items-center gap-2"
+                      className="text-xs bg-accent-soft text-accent-text border border-accent/30 px-3 py-1.5 rounded-full font-medium flex items-center gap-2"
                     >
                       <span>{loc.city ? `${loc.city}, ` : ""}{loc.country}</span>
                       <button
                         onClick={() => handleRemoveLocation(idx)}
-                        className="text-emerald-700 hover:text-red-600 transition"
+                        className="text-accent-text hover:text-danger transition"
                       >
                         <Trash2 size={13} />
                       </button>
@@ -1828,13 +1935,13 @@ export default function SavemyITApp() {
               </div>
 
               {/* Add Location Selector */}
-              <div className={`p-4 rounded-lg border space-y-3 ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-gray-50 border-gray-200"}`}>
-                <p className="text-xs font-bold text-gray-400">Add Preferred Location:</p>
+              <div className={`p-4 rounded-lg border space-y-3 ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface-inset border-ui-border"}`}>
+                <p className="text-xs font-bold text-muted">Add Preferred Location:</p>
                 <div className="grid grid-cols-3 gap-3">
                   <select
                     value={selectedCountry}
                     onChange={(e) => handleCountryChange(e.target.value)}
-                    className={`px-3 py-1.5 border rounded text-xs ${theme === "dark" ? "bg-[#1A283C] border-gray-600" : "bg-white border-gray-200"}`}
+                    className={`px-3 py-1.5 border rounded text-xs ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}
                   >
                     <option value="">Select Country</option>
                     {Object.keys(locationTree).map((c) => (
@@ -1846,7 +1953,7 @@ export default function SavemyITApp() {
                     value={selectedRegion}
                     disabled={!selectedCountry}
                     onChange={(e) => handleRegionChange(e.target.value)}
-                    className={`px-3 py-1.5 border rounded text-xs disabled:opacity-50 ${theme === "dark" ? "bg-[#1A283C] border-gray-600" : "bg-white border-gray-200"}`}
+                    className={`px-3 py-1.5 border rounded text-xs disabled:opacity-50 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}
                   >
                     <option value="">Select State / Region</option>
                     {selectedCountry &&
@@ -1859,7 +1966,7 @@ export default function SavemyITApp() {
                     value={selectedCity}
                     disabled={!selectedRegion}
                     onChange={(e) => handleCityChange(e.target.value)}
-                    className={`px-3 py-1.5 border rounded text-xs disabled:opacity-50 ${theme === "dark" ? "bg-[#1A283C] border-gray-600" : "bg-white border-gray-200"}`}
+                    className={`px-3 py-1.5 border rounded text-xs disabled:opacity-50 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}
                   >
                     <option value="">Select City</option>
                     {selectedCountry &&
@@ -1871,7 +1978,7 @@ export default function SavemyITApp() {
                 </div>
                 <button
                   onClick={handleAddPreferredLocation}
-                  className="bg-[#14243A] text-white text-xs px-3.5 py-1.5 rounded font-medium hover:bg-[#243B53] transition"
+                  className="bg-sidebar text-on-accent text-xs px-3.5 py-1.5 rounded font-medium hover:bg-sidebar-hover transition"
                 >
                   Add Target Location
                 </button>
@@ -1881,17 +1988,17 @@ export default function SavemyITApp() {
 
           {/* TAB: SETTINGS (CORRECTED: NO EXPOSED PASSWORDS) */}
           {activeTab === "settings" && (
-            <div className={`p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+            <div className={`p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
               <div>
                 <h2 className="text-lg font-bold">Account & Appearance Settings</h2>
-                <p className="text-xs text-gray-400 mt-0.5">
+                <p className="text-xs text-muted mt-0.5">
                   Manage display preferences, profile names, and interface theme.
                 </p>
               </div>
 
               {/* Appearance Controls */}
-              <div className="space-y-3 max-w-lg border-b border-gray-500/20 pb-6">
-                <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider">Appearance & Theme</h3>
+              <div className="space-y-3 max-w-lg border-b border-ui-border pb-6">
+                <h3 className="text-xs font-bold text-muted uppercase tracking-wider">Appearance & Theme</h3>
                 <div className="flex gap-3">
                   <button
                     onClick={() => {
@@ -1899,7 +2006,7 @@ export default function SavemyITApp() {
                       localStorage.setItem("savemyit_theme", "light");
                       document.documentElement.classList.remove("dark");
                     }}
-                    className={`flex-1 py-2 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-2 ${theme === "light" ? "border-[#159B78] text-[#159B78] bg-emerald-50/20" : "border-gray-500/30"}`}
+                    className={`flex-1 py-2 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-2 ${theme === "light" ? "border-accent text-accent-text bg-accent-soft" : "border-ui-border"}`}
                   >
                     <Sun size={15} /> Light Theme
                   </button>
@@ -1909,7 +2016,7 @@ export default function SavemyITApp() {
                       localStorage.setItem("savemyit_theme", "dark");
                       document.documentElement.classList.add("dark");
                     }}
-                    className={`flex-1 py-2 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-2 ${theme === "dark" ? "border-[#159B78] text-[#159B78] bg-emerald-50/20" : "border-gray-500/30"}`}
+                    className={`flex-1 py-2 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-2 ${theme === "dark" ? "border-accent text-accent-text bg-accent-soft" : "border-ui-border"}`}
                   >
                     <Moon size={15} /> Dark Theme
                   </button>
@@ -1917,15 +2024,15 @@ export default function SavemyITApp() {
               </div>
 
               {/* Profile Name & Username */}
-              <div className="space-y-4 max-w-lg border-b border-gray-500/20 pb-6">
-                <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider">Profile Identity</h3>
+              <div className="space-y-4 max-w-lg border-b border-ui-border pb-6">
+                <h3 className="text-xs font-bold text-muted uppercase tracking-wider">Profile Identity</h3>
                 <div>
                   <label className="text-xs font-semibold block mb-1">Display / Profile Name</label>
                   <input
                     type="text"
                     value={settingsDisplayName}
                     onChange={(e) => setSettingsDisplayName(e.target.value)}
-                    className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                    className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                   />
                 </div>
                 <div>
@@ -1934,7 +2041,7 @@ export default function SavemyITApp() {
                     type="text"
                     value={settingsUsername}
                     onChange={(e) => setSettingsUsername(e.target.value)}
-                    className={`w-full px-3.5 py-2 border rounded-lg text-sm font-mono ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                    className={`w-full px-3.5 py-2 border rounded-lg text-sm font-mono ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                   />
                 </div>
                 <button
@@ -1946,11 +2053,11 @@ export default function SavemyITApp() {
                       });
                       setUser(res.user);
                       showToast("Account display settings updated!");
-                    } catch (err: any) {
-                      showToast(err.message, "error");
+                    } catch (err: unknown) {
+                      showToast(getErrorMessage(err, "Could not save account settings."), "error");
                     }
                   }}
-                  className="bg-[#159B78] hover:bg-[#138768] text-white text-xs px-4 py-2 rounded-lg font-semibold transition"
+                  className="bg-accent hover:bg-accent-hover text-on-accent text-xs px-4 py-2 rounded-lg font-semibold transition"
                 >
                   Save Profile Settings
                 </button>
@@ -1958,14 +2065,14 @@ export default function SavemyITApp() {
 
               {/* Security & Sessions Overview (Corrected design: password changes happen via Forgot password flow) */}
               <div className="space-y-3 max-w-lg">
-                <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider">Security & Sessions</h3>
-                <div className="p-3 bg-gray-500/10 rounded-lg text-xs space-y-1">
+                <h3 className="text-xs font-bold text-muted uppercase tracking-wider">Security & Sessions</h3>
+                <div className="p-3 bg-surface-inset rounded-lg text-xs space-y-1">
                   <p className="font-semibold">Email Verification Status: Verified</p>
-                  <p className="text-gray-400">Password recovery is safely handled via the login screen's secure Forgot password flow.</p>
+                  <p className="text-muted">Password recovery is safely handled via the login screen&apos;s secure Forgot password flow.</p>
                 </div>
                 <button
                   onClick={handleLogout}
-                  className="bg-red-600 hover:bg-red-700 text-white text-xs px-4 py-2 rounded-lg font-semibold transition"
+                  className="bg-danger-soft hover:bg-danger-soft text-on-accent text-xs px-4 py-2 rounded-lg font-semibold transition"
                 >
                   Sign Out of All Sessions
                 </button>
@@ -1975,22 +2082,55 @@ export default function SavemyITApp() {
 
           {/* TAB: DOCUMENTS & VAULT */}
           {activeTab === "documents" && (
-            <div className={`p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+            <div className={`p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-lg font-bold">Secure Document Vault</h2>
-                  <p className="text-xs text-gray-400 mt-0.5">
+                  <p className="text-xs text-muted mt-0.5">
                     Privately stored CVs, transcripts, and certificates. Strict ownership verification on every access request.
                   </p>
                 </div>
-                <label className="bg-[#159B78] hover:bg-[#138768] text-white text-xs font-semibold px-4 py-2 rounded-lg cursor-pointer transition shadow-sm flex items-center gap-2">
+                <label className="bg-accent hover:bg-accent-hover text-on-accent text-xs font-semibold px-4 py-2 rounded-lg cursor-pointer transition shadow-sm flex items-center gap-2">
                   <Upload size={14} /> Upload Document
                   <input type="file" onChange={handleCVUpload} className="hidden" />
                 </label>
               </div>
 
+              {extractedReview && (
+                <section className="rounded-xl border border-info/30 bg-info/10 p-4 space-y-3" aria-labelledby="cv-review-heading">
+                  <div>
+                    <h3 id="cv-review-heading" className="text-sm font-semibold">Review CV extraction</h3>
+                    <p className="text-xs text-muted mt-1">
+                      {extractedReview.source_document}: extracted details need your review. Nothing is treated as verified automatically.
+                    </p>
+                  </div>
+                  {extractedReview.extracted_data.skills_found.length > 0 ? (
+                    <div className="flex flex-wrap gap-2" aria-label="Skills found in the CV">
+                      {extractedReview.extracted_data.skills_found.map((skill) => (
+                        <span key={skill} className="rounded-full bg-surface px-2.5 py-1 text-xs text-foreground">{skill}</span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-muted">No matching skills were detected. You can still review your uploaded document in the vault.</p>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={extractedReview.extracted_data.skills_found.length === 0}
+                      onClick={() => void handleAcceptExtractedSkills(extractedReview.extracted_data.skills_found)}
+                      className="rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-on-accent hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Add listed skills as self-reported
+                    </button>
+                    <button type="button" onClick={() => setExtractedReview(null)} className="rounded-lg border border-ui-border px-3 py-2 text-xs font-semibold text-muted hover:bg-surface-inset">
+                      Dismiss review
+                    </button>
+                  </div>
+                </section>
+              )}
+
               {documents.length === 0 ? (
-                <div className="text-center py-12 text-xs text-gray-400">
+                <div className="text-center py-12 text-xs text-muted">
                   No documents in vault. Upload your CV or academic transcript to begin fact extraction.
                 </div>
               ) : (
@@ -1998,15 +2138,15 @@ export default function SavemyITApp() {
                   {documents.map((doc) => (
                     <div key={doc.id} className="py-3 flex items-center justify-between">
                       <div className="flex items-center gap-3">
-                        <FileText className="text-[#159B78]" size={20} />
+                        <FileText className="text-accent-text" size={20} />
                         <div>
                           <p className="text-xs font-bold">{doc.original_filename}</p>
-                          <p className="text-[11px] text-gray-400">
+                          <p className="text-[11px] text-muted">
                             Type: {doc.document_type} • Size: {(doc.file_size / 1024).toFixed(1)} KB • Provenance: {doc.provenance}
                           </p>
                         </div>
                       </div>
-                      <span className="text-[11px] bg-emerald-50 text-emerald-800 px-2 py-0.5 rounded font-medium">
+                      <span className="text-[11px] bg-accent-soft text-accent-text px-2 py-0.5 rounded font-medium">
                         Private & Encrypted
                       </span>
                     </div>
@@ -2019,12 +2159,12 @@ export default function SavemyITApp() {
           {/* TAB: APPROVAL & SAFETY GATE */}
           {activeTab === "safety" && (
             <div className="space-y-6">
-              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <div className="flex items-center gap-3">
-                  <ShieldCheck className="text-[#159B78]" size={28} />
+                  <ShieldCheck className="text-accent-text" size={28} />
                   <div>
                     <h2 className="text-lg font-bold">Agent Approval & Submission Safety Gate</h2>
-                    <p className="text-xs text-gray-400 mt-0.5">
+                    <p className="text-xs text-muted mt-0.5">
                       Isolated multi-tenant safety system: The backend independently verifies user ownership and cryptographic approval prior to authorizing submission.
                     </p>
                   </div>
@@ -2032,35 +2172,35 @@ export default function SavemyITApp() {
               </div>
 
               {applications.length === 0 ? (
-                <div className="p-8 rounded-xl border text-center text-xs text-gray-400">
+                <div className="p-8 rounded-xl border text-center text-xs text-muted">
                   No applications prepared yet. Go to Opportunity Finder to initialize an application.
                 </div>
               ) : (
                 applications.map((app) => (
-                  <div key={app.id} className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
-                    <div className="flex items-center justify-between border-b border-gray-500/20 pb-4">
+                  <div key={app.id} className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+                    <div className="flex items-center justify-between border-b border-ui-border pb-4">
                       <div>
                         <h3 className="font-bold text-base">{app.opportunity_title}</h3>
-                        <p className="text-xs text-gray-400">{app.organization} • Version {app.version}</p>
+                        <p className="text-xs text-muted">{app.organization} • Version {app.version}</p>
                       </div>
                       <span
                         className={`text-xs px-3 py-1 rounded-full font-semibold border ${
                           app.is_approved
-                            ? "bg-[#DDF4EB] text-[#159B78] border-[#159B78]/30"
-                            : "bg-gray-100 text-gray-700"
+                            ? "bg-accent-soft text-accent-text border-accent/30"
+                            : "bg-surface-inset text-muted"
                         }`}
                       >
                         {app.is_approved ? "Approved & Hash Sealed" : "Pending Explicit Approval"}
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-4 text-xs font-mono bg-gray-500/10 p-4 rounded-lg border border-gray-500/20">
+                    <div className="grid grid-cols-2 gap-4 text-xs font-mono bg-surface-inset p-4 rounded-lg border border-ui-border">
                       <div>
-                        <span className="text-gray-400 font-sans block font-semibold mb-1">Current SHA-256 Hash:</span>
+                        <span className="text-muted font-sans block font-semibold mb-1">Current SHA-256 Hash:</span>
                         <span className="break-all">{app.content_hash || "Uncalculated"}</span>
                       </div>
                       <div>
-                        <span className="text-gray-400 font-sans block font-semibold mb-1">Sealed Approval Hash:</span>
+                        <span className="text-muted font-sans block font-semibold mb-1">Sealed Approval Hash:</span>
                         <span className="break-all">{app.approved_hash || "None"}</span>
                       </div>
                     </div>
@@ -2069,7 +2209,7 @@ export default function SavemyITApp() {
                       {!app.is_approved && app.status !== "Submitted" && (
                         <button
                           onClick={() => handleApprove(app.id)}
-                          className="bg-[#159B78] hover:bg-[#138768] text-white text-xs px-4 py-2 rounded-lg font-semibold transition"
+                          className="bg-accent hover:bg-accent-hover text-on-accent text-xs px-4 py-2 rounded-lg font-semibold transition"
                         >
                           Explicitly Approve Version {app.version}
                         </button>
@@ -2077,13 +2217,13 @@ export default function SavemyITApp() {
                       {app.is_approved && app.status !== "Submitted" && (
                         <button
                           onClick={() => handleSubmit(app.id)}
-                          className="bg-[#14243A] hover:bg-[#243B53] text-white text-xs px-4 py-2 rounded-lg font-semibold transition"
+                          className="bg-sidebar hover:bg-sidebar-hover text-on-accent text-xs px-4 py-2 rounded-lg font-semibold transition"
                         >
                           Authorize Submission →
                         </button>
                       )}
                       {app.status === "Submitted" && (
-                        <span className="text-xs font-semibold text-[#159B78] flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-accent-text flex items-center gap-1.5">
                           <CheckCircle2 size={16} /> Submitted Successfully
                         </span>
                       )}
@@ -2100,25 +2240,25 @@ export default function SavemyITApp() {
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-xl font-bold">{selectedApp.opportunity_title}</h2>
-                  <p className="text-xs text-gray-400 mt-0.5">{selectedApp.organization} • Version {selectedApp.version}</p>
+                  <p className="text-xs text-muted mt-0.5">{selectedApp.organization} • Version {selectedApp.version}</p>
                 </div>
                 <div className="flex items-center gap-3">
                   <button
                     onClick={() => setActiveTab("safety")}
-                    className="bg-[#14243A] text-white hover:bg-[#243B53] text-xs px-4 py-2 rounded-lg font-medium transition"
+                    className="bg-sidebar text-on-accent hover:bg-sidebar-hover text-xs px-4 py-2 rounded-lg font-medium transition"
                   >
                     Proceed to Safety Gate →
                   </button>
                 </div>
               </div>
 
-              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <h3 className="text-sm font-bold uppercase tracking-wider">Tailored Cover Letter</h3>
                 <textarea
                   rows={10}
                   value={selectedApp.cover_letter}
                   onChange={(e) => setSelectedApp({ ...selectedApp, cover_letter: e.target.value })}
-                  className={`w-full p-4 border rounded-lg text-sm font-mono leading-relaxed ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                  className={`w-full p-4 border rounded-lg text-sm font-mono leading-relaxed ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                 />
                 <div className="flex justify-end">
                   <button
@@ -2127,7 +2267,7 @@ export default function SavemyITApp() {
                       setSelectedApp(updated);
                       showToast("Draft saved and new content-hash computed.");
                     }}
-                    className="bg-[#159B78] text-white text-xs px-4 py-2 rounded-lg font-medium hover:bg-[#138768] transition"
+                    className="bg-accent text-on-accent text-xs px-4 py-2 rounded-lg font-medium hover:bg-accent-hover transition"
                   >
                     Save Changes
                   </button>
@@ -2140,50 +2280,50 @@ export default function SavemyITApp() {
 
       {/* ── Skill Add/Edit Modal ───────────────────────────────────────────── */}
       {showSkillModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-          <div className={`w-full max-w-lg rounded-2xl border shadow-xl p-6 space-y-4 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--overlay)] backdrop-blur-sm">
+          <div className={`w-full max-w-lg rounded-2xl border shadow-xl p-6 space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold">{editingSkill ? "Edit Skill" : "Add Skill or Competency"}</h2>
-              <button onClick={() => setShowSkillModal(false)} className="text-gray-400 hover:text-white text-xl leading-none">&times;</button>
+              <button onClick={() => setShowSkillModal(false)} className="text-muted hover:text-foreground text-xl leading-none">&times;</button>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
-                <label className="text-xs font-semibold text-gray-400 block mb-1">Skill / Competency Name *</label>
-                <input type="text" value={skillForm.name} onChange={e => setSkillForm(f => ({...f, name: e.target.value}))} placeholder="e.g. Python, Financial Modeling, Teamwork" className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-600 text-white" : "bg-gray-50 border-gray-200"}`} />
+                <label className="text-xs font-semibold text-muted block mb-1">Skill / Competency Name *</label>
+                <input type="text" value={skillForm.name} onChange={e => setSkillForm(f => ({...f, name: e.target.value}))} placeholder="e.g. Python, Financial Modeling, Teamwork" className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`} />
               </div>
               <div>
-                <label className="text-xs font-semibold text-gray-400 block mb-1">Category</label>
-                <select value={skillForm.category} onChange={e => setSkillForm(f => ({...f, category: e.target.value}))} className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-600 text-white" : "bg-gray-50 border-gray-200"}`}>
+                <label className="text-xs font-semibold text-muted block mb-1">Category</label>
+                <select value={skillForm.category} onChange={e => setSkillForm(f => ({...f, category: e.target.value}))} className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`}>
                   {["Technical","Digital","Professional","Soft","Industry-specific","Languages","Other"].map(c => <option key={c}>{c}</option>)}
                 </select>
               </div>
               <div>
-                <label className="text-xs font-semibold text-gray-400 block mb-1">Proficiency Level</label>
-                <select value={skillForm.proficiency} onChange={e => setSkillForm(f => ({...f, proficiency: e.target.value}))} className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-600 text-white" : "bg-gray-50 border-gray-200"}`}>
+                <label className="text-xs font-semibold text-muted block mb-1">Proficiency Level</label>
+                <select value={skillForm.proficiency} onChange={e => setSkillForm(f => ({...f, proficiency: e.target.value}))} className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`}>
                   {["Beginner","Intermediate","Advanced","Expert"].map(p => <option key={p}>{p}</option>)}
                 </select>
               </div>
               <div>
-                <label className="text-xs font-semibold text-gray-400 block mb-1">Years of Experience (optional)</label>
-                <input type="number" min="0" max="50" step="0.5" value={skillForm.years_of_experience} onChange={e => setSkillForm(f => ({...f, years_of_experience: e.target.value}))} placeholder="e.g. 2" className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-600 text-white" : "bg-gray-50 border-gray-200"}`} />
+                <label className="text-xs font-semibold text-muted block mb-1">Years of Experience (optional)</label>
+                <input type="number" min="0" max="50" step="0.5" value={skillForm.years_of_experience} onChange={e => setSkillForm(f => ({...f, years_of_experience: e.target.value}))} placeholder="e.g. 2" className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`} />
               </div>
               <div className="flex items-center gap-2 pt-5">
-                <input type="checkbox" id="isCore" checked={skillForm.is_core} onChange={e => setSkillForm(f => ({...f, is_core: e.target.checked}))} className="rounded border-gray-400 text-[#159B78]" />
-                <label htmlFor="isCore" className="text-xs font-semibold text-gray-400">Mark as Core Competency</label>
+                <input type="checkbox" id="isCore" checked={skillForm.is_core} onChange={e => setSkillForm(f => ({...f, is_core: e.target.checked}))} className="rounded border-ui-border text-accent-text" />
+                <label htmlFor="isCore" className="text-xs font-semibold text-muted">Mark as Core Competency</label>
               </div>
               <div className="col-span-2">
-                <label className="text-xs font-semibold text-gray-400 block mb-1">Practical Context / Description (optional)</label>
-                <textarea value={skillForm.context_description} onChange={e => setSkillForm(f => ({...f, context_description: e.target.value}))} placeholder="Briefly describe how you use this skill or where you gained it" rows={2} className={`w-full px-3 py-2 border rounded-lg text-sm resize-none ${theme === "dark" ? "bg-[#0D1624] border-gray-600 text-white" : "bg-gray-50 border-gray-200"}`} />
+                <label className="text-xs font-semibold text-muted block mb-1">Practical Context / Description (optional)</label>
+                <textarea value={skillForm.context_description} onChange={e => setSkillForm(f => ({...f, context_description: e.target.value}))} placeholder="Briefly describe how you use this skill or where you gained it" rows={2} className={`w-full px-3 py-2 border rounded-lg text-sm resize-none ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`} />
               </div>
             </div>
-            <div className={`text-xs p-2.5 rounded-lg border ${theme === "dark" ? "bg-[#0D1624] border-gray-700 text-gray-400" : "bg-gray-50 border-gray-200 text-gray-500"}`}>
+            <div className={`text-xs p-2.5 rounded-lg border ${theme === "dark" ? "bg-canvas border-ui-border text-muted" : "bg-surface-inset border-ui-border text-muted"}`}>
               <strong>Provenance:</strong> Skills you add are saved as <em>Self-reported</em>. Upload supporting documents in the Document Vault to attach evidence. Verified status requires independent confirmation.
             </div>
             <div className="flex gap-3 pt-1">
-              <button onClick={handleSaveSkill} disabled={skillSaving} className="flex-1 bg-[#159B78] text-white py-2.5 rounded-lg text-sm font-semibold hover:bg-[#138768] transition disabled:opacity-60">
+              <button onClick={handleSaveSkill} disabled={skillSaving} className="flex-1 bg-accent text-on-accent py-2.5 rounded-lg text-sm font-semibold hover:bg-accent-hover transition disabled:opacity-60">
                 {skillSaving ? "Saving..." : editingSkill ? "Update Skill" : "Add to Professional Identity"}
               </button>
-              <button onClick={() => setShowSkillModal(false)} className={`px-5 py-2.5 rounded-lg text-sm font-semibold border transition ${theme === "dark" ? "border-gray-600 text-gray-300 hover:bg-gray-700" : "border-gray-200 text-gray-600 hover:bg-gray-50"}`}>Cancel</button>
+              <button onClick={() => setShowSkillModal(false)} className={`px-5 py-2.5 rounded-lg text-sm font-semibold border transition ${theme === "dark" ? "border-ui-border text-muted hover:bg-surface-inset" : "border-ui-border text-muted hover:bg-surface-inset"}`}>Cancel</button>
             </div>
           </div>
         </div>
@@ -2191,21 +2331,21 @@ export default function SavemyITApp() {
 
       {/* ── Context Field Modal (phone, availability, etc.) ───────────────── */}
       {showContextModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-          <div className={`w-full max-w-sm rounded-2xl border shadow-xl p-6 space-y-4 ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"}`}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--overlay)] backdrop-blur-sm">
+          <div className={`w-full max-w-sm rounded-2xl border shadow-xl p-6 space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold">Add {contextModalLabel}</h2>
-              <button onClick={() => setShowContextModal(false)} className="text-gray-400 hover:text-white text-xl leading-none">&times;</button>
+              <button onClick={() => setShowContextModal(false)} className="text-muted hover:text-foreground text-xl leading-none">&times;</button>
             </div>
-            <p className="text-xs text-gray-400">This information will be saved to your Professional Identity and used to improve your application readiness.</p>
+            <p className="text-xs text-muted">This information will be saved to your Professional Identity and used to improve your application readiness.</p>
             {contextModalType === "education" ? (
-              <p className="text-xs text-[#159B78] font-medium">To add an academic record, go to Professional Identity &rarr; Academic Information section.</p>
+              <p className="text-xs text-accent-text font-medium">To add an academic record, go to Professional Identity &rarr; Academic Information section.</p>
             ) : (
-              <input type={contextModalType === "availability" ? "date" : "text"} value={contextFieldValue} onChange={e => setContextFieldValue(e.target.value)} placeholder={contextModalLabel} className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-600 text-white" : "bg-gray-50 border-gray-200"}`} />
+              <input type={contextModalType === "availability" ? "date" : "text"} value={contextFieldValue} onChange={e => setContextFieldValue(e.target.value)} placeholder={contextModalLabel} className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`} />
             )}
             <div className="flex gap-3">
-              <button onClick={handleSaveContextField} className="flex-1 bg-[#159B78] text-white py-2 rounded-lg text-sm font-semibold hover:bg-[#138768] transition">Save &amp; Refresh Assessment</button>
-              <button onClick={() => setShowContextModal(false)} className={`px-4 py-2 rounded-lg text-sm font-semibold border transition ${theme === "dark" ? "border-gray-600 text-gray-300" : "border-gray-200 text-gray-600"}`}>Cancel</button>
+              <button onClick={handleSaveContextField} className="flex-1 bg-accent text-on-accent py-2 rounded-lg text-sm font-semibold hover:bg-accent-hover transition">Save &amp; Refresh Assessment</button>
+              <button onClick={() => setShowContextModal(false)} className={`px-4 py-2 rounded-lg text-sm font-semibold border transition ${theme === "dark" ? "border-ui-border text-muted" : "border-ui-border text-muted"}`}>Cancel</button>
             </div>
           </div>
         </div>
@@ -2213,51 +2353,51 @@ export default function SavemyITApp() {
 
       {/* Social Profile Add Modal */}
       {showSocialModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className={`w-full max-w-md rounded-2xl shadow-2xl border ${theme === "dark" ? "bg-[#1A283C] border-[#2C425A]" : "bg-white border-[#E5EAF0]"} p-6 space-y-5`}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--overlay)] backdrop-blur-sm">
+          <div className={`w-full max-w-md rounded-2xl shadow-2xl border ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"} p-6 space-y-5`}>
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold">Link a Professional Profile</h3>
-                <p className="text-xs text-gray-400 mt-0.5">SavemyIT will request your permission before analysing any profile.</p>
+                <p className="text-xs text-muted mt-0.5">SavemyIT will request your permission before analysing any profile.</p>
               </div>
-              <button onClick={() => setShowSocialModal(false)} className="text-gray-400 hover:text-white p-1.5 rounded-lg transition"><X size={18} /></button>
+              <button onClick={() => setShowSocialModal(false)} className="text-muted hover:text-foreground p-1.5 rounded-lg transition"><X size={18} /></button>
             </div>
 
             <div className="space-y-4">
               <div>
-                <label className="text-xs font-semibold text-gray-400 mb-1 block">Platform</label>
+                <label className="text-xs font-semibold text-muted mb-1 block">Platform</label>
                 <select
                   value={socialForm.platform}
                   onChange={e => setSocialForm(f => ({ ...f, platform: e.target.value }))}
-                  className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                  className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                 >
                   {SOCIAL_PLATFORM_OPTIONS.map(p => <option key={p} value={p}>{p}</option>)}
                 </select>
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-gray-400 mb-1 block">Profile URL *</label>
+                <label className="text-xs font-semibold text-muted mb-1 block">Profile URL *</label>
                 <input
                   type="url"
                   value={socialForm.url}
                   onChange={e => setSocialForm(f => ({ ...f, url: e.target.value }))}
                   placeholder="https://linkedin.com/in/yourname"
-                  className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                  className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                 />
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-gray-400 mb-1 block">Username (optional)</label>
+                <label className="text-xs font-semibold text-muted mb-1 block">Username (optional)</label>
                 <input
                   type="text"
                   value={socialForm.username}
                   onChange={e => setSocialForm(f => ({ ...f, username: e.target.value }))}
                   placeholder="@yourhandle"
-                  className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-[#0D1624] border-gray-700" : "bg-white border-gray-200"}`}
+                  className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                 />
               </div>
 
-              <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-700 space-y-1">
+              <div className="bg-warning-soft border border-warning/30 rounded-lg p-3 text-xs text-warning space-y-1">
                 <p className="font-semibold">What happens next?</p>
                 <p>Your profile link will be saved. SavemyIT will ask for your explicit consent before reading any data from this profile. No passwords are ever requested or stored.</p>
               </div>
@@ -2266,14 +2406,14 @@ export default function SavemyITApp() {
             <div className="flex gap-3 pt-2">
               <button
                 onClick={() => setShowSocialModal(false)}
-                className={`flex-1 py-2.5 rounded-lg text-sm font-semibold border transition ${theme === "dark" ? "border-gray-600 text-gray-300" : "border-gray-200 text-gray-600"}`}
+                className={`flex-1 py-2.5 rounded-lg text-sm font-semibold border transition ${theme === "dark" ? "border-ui-border text-muted" : "border-ui-border text-muted"}`}
               >
                 Cancel
               </button>
               <button
                 onClick={handleAddSocialProfile}
                 disabled={socialSaving || !socialForm.url.trim()}
-                className="flex-1 bg-[#159B78] hover:bg-[#138768] disabled:opacity-50 text-white py-2.5 rounded-lg text-sm font-semibold transition shadow-sm"
+                className="flex-1 bg-accent hover:bg-accent-hover disabled:opacity-50 text-on-accent py-2.5 rounded-lg text-sm font-semibold transition shadow-sm"
               >
                 {socialSaving ? "Saving..." : "Add Profile Link"}
               </button>

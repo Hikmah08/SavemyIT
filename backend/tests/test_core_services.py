@@ -20,6 +20,11 @@ client = TestClient(app)
 def mock_opportunity_provider(monkeypatch):
     class FakeResponse:
         status_code = 200
+        text = ""
+
+        @staticmethod
+        def raise_for_status():
+            return None
 
         @staticmethod
         def json():
@@ -241,7 +246,7 @@ def test_opportunity_discovery_and_matching():
     headers = {"Authorization": f"Bearer {token}"}
 
     # Query a source-mocked listing and verify it is matchable.
-    res_opps = client.get("/api/v1/opportunities")
+    res_opps = client.get("/api/v1/opportunities?include_unverified=true")
     assert res_opps.status_code == 200
     opps = res_opps.json()
     assert len(opps) == 1
@@ -666,7 +671,7 @@ def test_opportunity_discovery_undergraduate_only():
     - SIWES / Industrial Training opportunities ARE included.
     - Returned items have source, url, and source_type fields.
     """
-    res = client.get("/api/v1/opportunities?undergraduate_only=true")
+    res = client.get("/api/v1/opportunities?undergraduate_only=true&include_unverified=true")
     assert res.status_code == 200
     opps = res.json()
     assert len(opps) > 0, "Expected at least one undergraduate opportunity"
@@ -693,7 +698,7 @@ def test_opportunity_deduplication():
     """
     Issue 9 — No duplicate (organization, title) pairs in discovery output.
     """
-    res = client.get("/api/v1/opportunities")
+    res = client.get("/api/v1/opportunities?include_unverified=true")
     assert res.status_code == 200
     opps = res.json()
 
@@ -712,7 +717,7 @@ def test_opportunity_source_fields():
     """
     Issue 9 — Every opportunity in the feed must have source, url, and source_type.
     """
-    res = client.get("/api/v1/opportunities")
+    res = client.get("/api/v1/opportunities?include_unverified=true")
     assert res.status_code == 200
     opps = res.json()
     assert len(opps) > 0
@@ -821,7 +826,7 @@ def test_complete_opportunity_to_application_workflow():
     })
 
     # Listing a provider result persists it for matching and application workflows.
-    opps_res = client.get("/api/v1/opportunities", headers=h)
+    opps_res = client.get("/api/v1/opportunities?include_unverified=true", headers=h)
     assert opps_res.status_code == 200
     opps = opps_res.json()
     assert len(opps) > 0
@@ -1049,7 +1054,7 @@ def test_all_feed_items_return_match():
     token = _register_user_token(f"feed_match_{s}@savemyit.com", f"feed_match_{s}", "Feed Match")
     h = {"Authorization": f"Bearer {token}"}
 
-    opps = client.get("/api/v1/opportunities").json()
+    opps = client.get("/api/v1/opportunities?include_unverified=true").json()
     assert len(opps) > 0
 
     # Test a subset of up to 5 opportunities to keep test fast
@@ -1096,7 +1101,7 @@ def test_minimum_undergraduate_opportunities_count():
     The feed must use source-provided listings and must not invent eligibility
     or verification status to meet a minimum count.
     """
-    res = client.get("/api/v1/opportunities?undergraduate_only=true")
+    res = client.get("/api/v1/opportunities?undergraduate_only=true&include_unverified=true")
     assert res.status_code == 200
     opps = res.json()
     assert len(opps) == 1
