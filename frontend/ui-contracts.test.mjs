@@ -24,6 +24,16 @@ test("app shell has accessible mobile navigation and responsive content", () => 
   assert.match(styles, /grid-cols-3,[\s\S]*?grid-cols-2/);
 });
 
+test("password entry stays masked after viewport changes and exposes accessible visibility state", () => {
+  assert.match(page, /type=\{showPassword \? "text" : "password"\}/);
+  assert.match(page, /remaskPasswordOnViewportChange = \(\) => setShowPassword\(false\)/);
+  assert.match(page, /addEventListener\("orientationchange", remaskPasswordOnViewportChange\)/);
+  assert.match(page, /aria-label=\{showPassword \? "Hide password" : "Show password"\}/);
+  assert.match(page, /aria-pressed=\{showPassword\}/);
+  assert.match(page, /autoComplete="current-password"/);
+  assert.match(page, /autoComplete="new-password"/);
+});
+
 test("opportunities expose source provenance, status and honest feed states", () => {
   for (const value of ["open", "evergreen_program", "evergreen_portal", "closed", "unverified"]) {
     assert.match(page, new RegExp(`\\b${value}\\b`));

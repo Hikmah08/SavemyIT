@@ -139,6 +139,16 @@ export default function SavemyITApp() {
   const [selectedApp, setSelectedApp] = useState<ApplicationRecord | null>(null);
   const [locationTree, setLocationTree] = useState<LocationTree>({});
   const [notification, setNotification] = useState<{ type: string; message: string } | null>(null);
+
+  useEffect(() => {
+    const remaskPasswordOnViewportChange = () => setShowPassword(false);
+    window.addEventListener("resize", remaskPasswordOnViewportChange);
+    window.addEventListener("orientationchange", remaskPasswordOnViewportChange);
+    return () => {
+      window.removeEventListener("resize", remaskPasswordOnViewportChange);
+      window.removeEventListener("orientationchange", remaskPasswordOnViewportChange);
+    };
+  }, []);
   
   // Search state
   const [searchQuery, setSearchQuery] = useState("");
@@ -868,6 +878,7 @@ export default function SavemyITApp() {
                   <input
                     type={showPassword ? "text" : "password"}
                     required
+                    autoComplete="current-password"
                     value={authPassword}
                     onChange={(e) => {
                       setAuthPassword(e.target.value);
@@ -879,6 +890,8 @@ export default function SavemyITApp() {
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    aria-pressed={showPassword}
                     className="absolute right-3 top-2.5 text-muted hover:text-muted"
                   >
                     {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -970,6 +983,7 @@ export default function SavemyITApp() {
                 <input
                   type="password"
                   required
+                  autoComplete="new-password"
                   value={authPassword}
                   onChange={(e) => setAuthPassword(e.target.value)}
                   placeholder="••••••••"
