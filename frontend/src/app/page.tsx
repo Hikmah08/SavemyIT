@@ -2134,7 +2134,7 @@ export default function SavemyITApp() {
                   No documents in vault. Upload your CV or academic transcript to begin fact extraction.
                 </div>
               ) : (
-                <div className="divide-y divide-gray-500/10">
+                <div className="divide-y divide-ui-border/40">
                   {documents.map((doc) => (
                     <div key={doc.id} className="py-3 flex items-center justify-between">
                       <div className="flex items-center gap-3">
