@@ -2248,45 +2248,144 @@ export default function SavemyITApp() {
             </div>
           )}
 
-          {/* TAB: APPLICATION STUDIO */}
-          {activeTab === "application-studio" && selectedApp && (
+          {/* TAB: APPLICATION STUDIO / APPLICATIONS LIST */}
+          {(activeTab === "applications" || activeTab === "application-studio") && (
             <div className="space-y-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-xl font-bold">{selectedApp.opportunity_title}</h2>
-                  <p className="text-xs text-muted mt-0.5">{selectedApp.organization} • Version {selectedApp.version}</p>
-                </div>
-                <div className="flex items-center gap-3">
-                  <button
-                    onClick={() => setActiveTab("safety")}
-                    className="bg-sidebar text-on-accent hover:bg-sidebar-hover text-xs px-4 py-2 rounded-lg font-medium transition"
-                  >
-                    Proceed to Safety Gate →
-                  </button>
-                </div>
-              </div>
+              {selectedApp ? (
+                <>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <button
+                        onClick={() => setSelectedApp(null)}
+                        className="text-xs text-muted hover:text-accent-text flex items-center gap-1 mb-1 font-medium transition"
+                      >
+                        ← Back to All Applications
+                      </button>
+                      <h2 className="text-xl font-bold">{selectedApp.opportunity_title}</h2>
+                      <p className="text-xs text-muted mt-0.5">{selectedApp.organization} • Version {selectedApp.version}</p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={() => setActiveTab("safety")}
+                        className="bg-sidebar text-on-accent hover:bg-sidebar-hover text-xs px-4 py-2 rounded-lg font-medium transition shadow-sm"
+                      >
+                        Proceed to Safety Gate →
+                      </button>
+                    </div>
+                  </div>
 
-              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
-                <h3 className="text-sm font-bold uppercase tracking-wider">Tailored Cover Letter</h3>
-                <textarea
-                  rows={10}
-                  value={selectedApp.cover_letter}
-                  onChange={(e) => setSelectedApp({ ...selectedApp, cover_letter: e.target.value })}
-                  className={`w-full p-4 border rounded-lg text-sm font-mono leading-relaxed ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
-                />
-                <div className="flex justify-end">
-                  <button
-                    onClick={async () => {
-                      const updated = await updateApplication(selectedApp.id, { cover_letter: selectedApp.cover_letter });
-                      setSelectedApp(updated);
-                      showToast("Draft saved and new content-hash computed.");
-                    }}
-                    className="bg-accent text-on-accent text-xs px-4 py-2 rounded-lg font-medium hover:bg-accent-hover transition"
-                  >
-                    Save Changes
-                  </button>
+                  <div className={`p-5 sm:p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-ui-border pb-3">
+                      <div>
+                        <h3 className="text-sm font-bold uppercase tracking-wider">Tailored Cover Letter</h3>
+                        <p className="text-xs text-muted mt-0.5">Edit and customize your submission draft. Saving recalculates the content hash.</p>
+                      </div>
+                      <span className={`text-xs px-2.5 py-1 rounded-full font-medium self-start sm:self-auto ${selectedApp.is_approved ? "bg-accent-soft text-accent-text border border-accent/30" : "bg-surface-inset text-muted"}`}>
+                        {selectedApp.is_approved ? "Cryptographically Approved" : "Draft Status"}
+                      </span>
+                    </div>
+                    <textarea
+                      rows={12}
+                      value={selectedApp.cover_letter}
+                      onChange={(e) => setSelectedApp({ ...selectedApp, cover_letter: e.target.value })}
+                      className={`w-full p-4 border rounded-lg text-sm font-mono leading-relaxed focus:outline-none focus:ring-2 focus:ring-accent ${theme === "dark" ? "bg-canvas border-ui-border text-foreground" : "bg-surface border-ui-border text-foreground"}`}
+                      placeholder="Write or refine your tailored cover letter..."
+                    />
+                    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
+                      <span className="text-[11px] text-muted font-mono break-all self-start sm:self-auto">
+                        Hash: {selectedApp.content_hash ? `${selectedApp.content_hash.slice(0, 16)}...` : "Uncalculated"}
+                      </span>
+                      <button
+                        onClick={async () => {
+                          const updated = await updateApplication(selectedApp.id, { cover_letter: selectedApp.cover_letter });
+                          setSelectedApp(updated);
+                          const refreshedApps = await fetchApplications();
+                          setApplications(refreshedApps);
+                          showToast("Draft saved and new cryptographic hash computed.");
+                        }}
+                        className="w-full sm:w-auto bg-accent text-on-accent text-xs px-5 py-2.5 rounded-lg font-medium hover:bg-accent-hover transition shadow-sm"
+                      >
+                        Save Changes
+                      </button>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-6">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-xl font-bold">Application Studio</h2>
+                      <p className="text-xs text-muted mt-0.5">Manage, review, and refine your customized opportunity applications.</p>
+                    </div>
+                    <button
+                      onClick={() => setActiveTab("opportunities")}
+                      className="w-full sm:w-auto bg-accent hover:bg-accent-hover text-on-accent text-xs font-semibold px-4 py-2.5 rounded-lg transition shadow-sm flex items-center justify-center gap-2"
+                    >
+                      <Compass size={14} /> Browse Opportunities
+                    </button>
+                  </div>
+
+                  {applications.length === 0 ? (
+                    <div className={`p-8 sm:p-12 rounded-xl border text-center space-y-3 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+                      <Briefcase className="mx-auto text-muted" size={36} />
+                      <h3 className="text-base font-bold">No Applications Created Yet</h3>
+                      <p className="text-xs text-muted max-w-md mx-auto leading-relaxed">
+                        Find a relevant internship or industrial training opportunity in the Opportunity Finder, click &quot;Inspect &amp; Auto-Fill&quot;, and your application draft will appear here.
+                      </p>
+                      <button
+                        onClick={() => setActiveTab("opportunities")}
+                        className="bg-accent text-on-accent text-xs font-semibold px-5 py-2.5 rounded-lg hover:bg-accent-hover transition shadow-sm"
+                      >
+                        Find an Opportunity
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {applications.map((app) => (
+                        <div
+                          key={app.id}
+                          className={`p-5 rounded-xl border shadow-sm flex flex-col justify-between space-y-4 hover:border-accent/60 transition ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}
+                        >
+                          <div className="space-y-2">
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-accent-text bg-accent-soft px-2.5 py-0.5 rounded-full border border-accent/20">
+                                {app.organization}
+                              </span>
+                              <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${app.status === "Submitted" ? "bg-success-soft text-success" : app.is_approved ? "bg-accent-soft text-accent-text" : "bg-surface-inset text-muted"}`}>
+                                {app.status === "Submitted" ? "Submitted" : app.is_approved ? "Approved" : "Draft"}
+                              </span>
+                            </div>
+                            <h3 className="font-bold text-base line-clamp-1">{app.opportunity_title}</h3>
+                            <p className="text-xs text-muted line-clamp-3 leading-relaxed">
+                              {app.cover_letter ? app.cover_letter.slice(0, 160) + "..." : "No cover letter draft yet."}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-ui-border">
+                            <span className="text-[11px] text-muted">Version {app.version}</span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                onClick={() => {
+                                  setSelectedApp(app);
+                                  setActiveTab("application-studio");
+                                }}
+                                className="bg-sidebar hover:bg-sidebar-hover text-on-accent text-xs px-3.5 py-1.5 rounded-lg font-medium transition"
+                              >
+                                Edit Draft
+                              </button>
+                              <button
+                                onClick={() => setActiveTab("safety")}
+                                className="border border-ui-border hover:bg-surface-inset text-xs px-3 py-1.5 rounded-lg font-medium transition"
+                              >
+                                Safety Gate
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              </div>
+              )}
             </div>
           )}
         </div>
