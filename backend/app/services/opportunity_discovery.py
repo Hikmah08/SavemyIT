@@ -5,8 +5,6 @@ from datetime import datetime, timezone, timedelta
 from typing import Any
 import logging
 import httpx
-import os
-from app.services.brave_discovery import fetch_brave_verified_listings
 from app.services.employer_sources import (
     canonicalize_url,
     fetch_chevron_listings,
@@ -101,10 +99,6 @@ class OpportunityDiscoveryService:
                         client, include_closed=include_closed, limit=min(limit, 30)
                     )
                     employer_records.extend(await fetch_evergreen_employer_pages(client))
-                    if os.getenv("BRAVE_SEARCH_API_KEY"):
-                        employer_records.extend(await fetch_brave_verified_listings(
-                            client, include_closed=include_closed, limit=min(limit, 20)
-                        ))
                     for employer_record in employer_records:
                         metadata = employer_record.get("discovery_metadata") or {}
                         availability = metadata.get("availability_status", "unverified")
