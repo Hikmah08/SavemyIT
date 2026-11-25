@@ -211,7 +211,7 @@ async def fetch_brave_verified_listings(
                 seen.add(url)
                 verified.append(record)
         _cached_records = verified
-        _cache_expires_at = now + 1800
+        _cache_expires_at = now + 86400
         return [r for r in verified if include_closed or r["discovery_metadata"]["availability_status"] != "closed"][:limit]
     except Exception as exc:
         logger.info("Brave Search API unavailable: %s", exc)

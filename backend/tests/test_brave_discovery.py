@@ -108,3 +108,29 @@ def test_brave_search_is_noop_without_a_server_side_key(monkeypatch):
             raise AssertionError("Brave must not be called without a key")
 
     assert asyncio.run(brave_discovery.fetch_brave_verified_listings(NoCalls())) == []
+
+
+def test_brave_results_are_cached_for_subsequent_finder_requests(monkeypatch):
+    monkeypatch.setenv("BRAVE_SEARCH_ENABLED", "true")
+    posting = _posting()
+    url = posting["url"]
+    html = f'<script type="application/ld+json">{json.dumps(posting)}</script>'
+
+    class FakeClient:
+        search_calls = 0
+
+        async def get(self, request_url, **_kwargs):
+            if request_url == brave_discovery.BRAVE_SEARCH_URL:
+                self.search_calls += 1
+                return SimpleNamespace(
+                    raise_for_status=lambda: None,
+                    json=lambda: {"web": {"results": [{"url": url}]}},
+                )
+            return SimpleNamespace(text=html, url=url, raise_for_status=lambda: None)
+
+    brave_discovery._cache_expires_at = 0
+    client = FakeClient()
+    first = asyncio.run(brave_discovery.fetch_brave_verified_listings(client, api_key="test-key", today=date(2026, 11, 25)))
+    second = asyncio.run(brave_discovery.fetch_brave_verified_listings(client, api_key="test-key", today=date(2026, 11, 25)))
+    assert first == second
+    assert client.search_calls == 1
