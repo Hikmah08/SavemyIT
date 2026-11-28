@@ -7,6 +7,7 @@ from app.models.db_models import get_db, DBUser
 from app.models.schemas import Opportunity
 from app.repositories.database import repo
 from app.services.opportunity_mapping import opportunity_to_schema
+from app.services.search_filters import discipline_matches, location_matches
 from app.services.opportunity_discovery import (
     OpportunityDiscoveryService,
     calculate_four_month_cutoff,
@@ -121,11 +122,12 @@ async def list_opportunities(
             ).lower()
             if query_str.lower() not in searchable:
                 continue
-        if loc_val and loc_val.lower() not in item["location"].lower() and not (
-            item["is_remote"] and loc_val.lower() in {"remote", "any", "online"}
-        ):
+        if not location_matches(item["location"], item["is_remote"], loc_val):
             continue
-        if ind_val and ind_val.lower() not in {"all disciplines", "all"} and ind_val.lower() not in item["industry"].lower():
+        if not discipline_matches(
+            " ".join([item["title"], item["industry"], item["description"]]), ind_val,
+            discipline_neutral=item["category"].lower() == "career portal",
+        ):
             continue
         if cat_val and cat_val.lower() not in {"all categories", "all"} and cat_val.lower() not in item["category"].lower():
             continue

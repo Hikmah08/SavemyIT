@@ -8,6 +8,9 @@ import json
 import uuid
 import zipfile
 from datetime import date, timedelta
+import time
+
+import pytest
 
 from fastapi.testclient import TestClient
 
@@ -569,3 +572,61 @@ def test_unexpected_errors_do_not_leak_internals(monkeypatch):
     )
     assert res.status_code == 500
     assert "hunter2" not in res.text and "/srv" not in res.text
+
+
+# ── Finder filters (reported: "No verified employer sources records found") ──
+
+def _finder_sources(monkeypatch, extra_unverified: int = 0):
+    async def chevron(client, **kwargs):
+        rec = _employer_record("chevron_R1", "Not provided by source")
+        rec.update({"location": "Lekki, Lagos, Nigeria", "title": "NMA Undergraduate Internship",
+                    "description": "Engineering and geoscience undergraduates on SIWES."})
+        return [rec]
+
+    async def evergreen(client):
+        rec = _employer_record("shell_ng_siwes", "Not provided by source", "evergreen_program")
+        rec.update({"location": "Nigeria", "industry": "Not specified by source",
+                    "source": "Shell Nigeria Official Careers", "publication_date": None})
+        return [rec]
+
+    monkeypatch.setattr(opportunity_discovery, "fetch_chevron_listings", chevron)
+    monkeypatch.setattr(opportunity_discovery, "fetch_evergreen_employer_pages", evergreen)
+
+
+@pytest.mark.parametrize("location, expected", [
+    ("Nigeria", {"chevron_R1", "shell_ng_siwes"}),
+    ("Lagos State", {"chevron_R1", "shell_ng_siwes"}),   # state name never appears verbatim
+    ("Lekki", {"chevron_R1", "shell_ng_siwes"}),
+    ("Ogun State", {"shell_ng_siwes"}),                   # nationwide programme still applies
+    ("Germany", set()),
+])
+def test_location_filter_understands_states_and_nationwide_programmes(monkeypatch, location, expected):
+    _finder_sources(monkeypatch)
+    res = _client().get("/api/v1/opportunities", params={"location": location})
+    assert {o["id"] for o in res.json()} == expected
+
+
+@pytest.mark.parametrize("discipline, expected", [
+    ("Engineering: Civil, Mechanical, Electrical, Chemical and Agricultural", {"chevron_R1", "shell_ng_siwes"}),
+    ("Law", {"shell_ng_siwes"}),  # SIWES programme is discipline-neutral; the engineering vacancy is not law
+])
+def test_discipline_filter_matches_keywords_not_the_whole_label(monkeypatch, discipline, expected):
+    _finder_sources(monkeypatch)
+    res = _client().get("/api/v1/opportunities", params={"industry": discipline})
+    assert {o["id"] for o in res.json()} == expected
+
+
+def test_all_records_view_keeps_verified_listings_first(monkeypatch):
+    _finder_sources(monkeypatch)
+
+    async def arbeitnow():
+        return [{
+            "slug": f"intern-{i}", "title": f"Marketing Intern {i}", "company_name": "Board Co",
+            "description": "internship", "url": f"https://www.arbeitnow.com/jobs/intern-{i}",
+            "tags": [], "job_types": [], "location": "Berlin", "remote": False,
+            "created_at": int(time.time()),
+        } for i in range(80)]
+
+    monkeypatch.setattr(opportunity_discovery, "_load_arbeitnow_items", arbeitnow)
+    ids = [o["id"] for o in _client().get("/api/v1/opportunities", params={"include_unverified": "true"}).json()]
+    assert ids[:2] == ["chevron_R1", "shell_ng_siwes"]

@@ -8,6 +8,7 @@ import logging
 import httpx
 import os
 from app.services.brave_discovery import fetch_brave_verified_listings
+from app.services.search_filters import discipline_matches, location_matches
 from app.services.employer_sources import (
     canonicalize_url,
     fetch_chevron_listings,
@@ -187,9 +188,11 @@ class OpportunityDiscoveryService:
                 ).lower()
                 if q and q not in searchable:
                     continue
-                if loc and loc not in str(employer_record.get("location", "")).lower():
+                if not location_matches(employer_record.get("location"), employer_record.get("is_remote", False), loc):
                     continue
-                if ind and ind not in {"all disciplines", "all"} and ind not in searchable:
+                if not discipline_matches(
+                    searchable, ind, discipline_neutral=availability.startswith("evergreen_")
+                ):
                     continue
                 if cat and cat not in {"all categories", "all"} and cat not in str(employer_record.get("category", "")).lower():
                     continue
@@ -257,9 +260,9 @@ class OpportunityDiscoveryService:
                             continue
                         if q and q not in text:
                             continue
-                        if loc and loc not in item_location.lower() and not item.get("remote", False):
+                        if not item.get("remote", False) and not location_matches(item_location, False, loc):
                             continue
-                        if ind and ind not in ("all disciplines", "all") and ind not in text:
+                        if not discipline_matches(text, ind, discipline_neutral=False):
                             continue
 
                         category_name = (
@@ -345,5 +348,11 @@ class OpportunityDiscoveryService:
         else:  # default: newest first
             results.sort(key=lambda x: x.get("publication_date") or "1970-01-01", reverse=True)
 
-        logger.info(f"Discovery complete: returning {min(len(results), limit)} opportunities")
-        return results[:limit]
+        # Verified employer records always come first and are never pushed out of the
+        # result window by the (much larger) unverified job-board feed.
+        verified = [r for r in results if r.get("verified")]
+        unverified = [r for r in results if not r.get("verified")]
+        results = verified + unverified
+        window = max(limit, len(verified))
+        logger.info(f"Discovery complete: returning {min(len(results), window)} opportunities")
+        return results[:window]
