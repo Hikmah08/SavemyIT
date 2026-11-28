@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   LayoutDashboard,
   User,
@@ -27,7 +27,7 @@ import {
   Eye,
   EyeOff,
   Link,
-  X
+  Download
 } from "lucide-react";
 import {
   fetchCurrentUser,
@@ -46,10 +46,15 @@ import {
   createApplicationFromOpportunity,
   updateApplication,
   approveApplication,
-  submitApplication,
+  recordExternalSubmission,
   uploadCVFile,
   uploadDocument,
+  deleteDocument,
+  downloadDocument,
   fetchUserDocuments,
+  ApiError,
+  DOCUMENT_TYPES,
+  ApplicationAnswer,
   updateAccountSettings,
   fetchSkills,
   addSkill,
@@ -72,6 +77,23 @@ import {
   LocationTree,
   SOCIAL_PLATFORM_OPTIONS,
 } from "../services/api";
+import Modal from "../components/Modal";
+import MatchAssessment from "../components/MatchAssessment";
+import { findNearestSupportedCity } from "../lib/geo";
+import { computeProfileCompleteness } from "../lib/profileCompleteness";
+
+const PLACEHOLDER_PATTERN = /\[(?:Add|Insert|Your)\b[^\]]*\]/i;
+
+function hasPlaceholders(app: ApplicationRecord): boolean {
+  return PLACEHOLDER_PATTERN.test(app.cover_letter || "") || (app.answers || []).some((a) => PLACEHOLDER_PATTERN.test(a.answer || ""));
+}
+
+function applicationStatusLabel(app: ApplicationRecord): string {
+  if (app.status === "Submitted" && app.submission_method === "user_reported_external") return "Submitted by you (external)";
+  if (app.status === "Submitted") return "Submitted";
+  if (app.is_approved) return "Approved · ready to submit on employer site";
+  return app.status || "Draft";
+}
 const DISCIPLINES = [
   "All Disciplines",
   "Computer Science and Software Engineering",
@@ -135,6 +157,8 @@ export default function SavemyITApp() {
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
   const [selectedOpp, setSelectedOpp] = useState<OpportunityRecord | null>(null);
   const [matchResult, setMatchResult] = useState<MatchResult | null>(null);
+  const [matchLoading, setMatchLoading] = useState(false);
+  const selectedOppIdRef = useRef<string | null>(null);
   const [formPrepResult, setFormPrepResult] = useState<FormPreparationResult | null>(null);
   const [selectedApp, setSelectedApp] = useState<ApplicationRecord | null>(null);
   const [locationTree, setLocationTree] = useState<LocationTree>({});
@@ -166,6 +190,10 @@ export default function SavemyITApp() {
 
   // Extracted CV state
   const [extractedReview, setExtractedReview] = useState<ExtractedCVReview | null>(null);
+  const [docUploadType, setDocUploadType] = useState<string>("cv");
+  const [docBusy, setDocBusy] = useState<string | null>(null);
+  const [appSaving, setAppSaving] = useState(false);
+  const [approvalPending, setApprovalPending] = useState<string | null>(null);
 
   // Settings State
   const [settingsDisplayName, setSettingsDisplayName] = useState("");
@@ -175,6 +203,7 @@ export default function SavemyITApp() {
   const [newEduInst, setNewEduInst] = useState("");
   const [newEduCourse, setNewEduCourse] = useState("");
   const [newEduYear, setNewEduYear] = useState("");
+  const [newEduLevel, setNewEduLevel] = useState("");
 
   // Core Skills & Competencies state
   const [skillRecords, setSkillRecords] = useState<SkillRecord[]>([]);
@@ -230,14 +259,19 @@ export default function SavemyITApp() {
     try {
       const [profData, oppsData, appsData, docsData, skillsData, socialData] = await Promise.all([
         fetchProfile().catch(() => null),
-        fetchOpportunities({ include_live: true, undergraduate_only: true, include_unverified: false }).catch(() => []),
+        fetchOpportunities({ include_live: true, undergraduate_only: true, include_unverified: false }).catch(() => null),
         fetchApplications().catch(() => []),
         fetchUserDocuments().catch(() => []),
         fetchSkills().catch(() => []),
         fetchSocialProfiles().catch(() => [])
       ]);
       if (profData) setProfile(profData);
-      if (oppsData) setOpportunities(oppsData);
+      if (oppsData) {
+        setOpportunities(oppsData);
+        setOpportunityError(null);
+      } else {
+        setOpportunityError("The live sources could not be reached. Try again in a moment.");
+      }
       setOpportunitiesLoading(false);
       if (appsData) setApplications(appsData);
       if (docsData) setDocuments(docsData);
@@ -359,15 +393,19 @@ export default function SavemyITApp() {
         display_name: authDisplayName || authFullName,
         username: authUsername || undefined
       });
-      // Redirect to login view, prefill email, clear password, and display success banner
-      setAuthView("login");
+      // The backend signs the new account in immediately; reflect that instead of
+      // showing a login form while a valid session already exists.
       setAuthPassword("");
       setAuthError(null);
-      const successMsg = reg.message || "Account created successfully. Please log in.";
-      setAuthSuccess(successMsg);
-      showToast(successMsg);
+      setUser(reg.user);
+      setSettingsDisplayName(reg.user.display_name || reg.user.full_name);
+      setSettingsUsername(reg.user.username || "");
+      showToast(reg.message || "Account created successfully.");
+      void loadUserData();
     } catch (err: unknown) {
-      showToast(getErrorMessage(err, "Account registration failed."), "error");
+      const msg = getErrorMessage(err, "Account registration failed.");
+      setAuthError(msg);
+      showToast(msg, "error");
     }
   };
 
@@ -395,18 +433,35 @@ export default function SavemyITApp() {
         new_password: newPasswordInput
       });
       setAuthView("login");
-      showToast("Password updated! Sign in with your new password.");
+      setNewPasswordInput("");
+      setResetTokenInput("");
+      setAuthSuccess("Password updated. All previous sessions were signed out; sign in with your new password.");
     } catch (err: unknown) {
-      showToast(getErrorMessage(err, "Password reset failed."), "error");
+      setAuthError(getErrorMessage(err, "Password reset failed."));
     }
   };
 
   const handleLogout = async () => {
-    await signOutUser();
+    try {
+      await signOutUser();
+    } catch {
+      // The local credential is cleared regardless; the server session expires on its own.
+    }
+    // Clear every piece of account data so the next user never sees it.
     setUser(null);
     setProfile(null);
     setApplications([]);
-    showToast("Signed out successfully.");
+    setDocuments([]);
+    setSkillRecords([]);
+    setSocialProfiles([]);
+    setSelectedApp(null);
+    setSelectedOpp(null);
+    setMatchResult(null);
+    setFormPrepResult(null);
+    setExtractedReview(null);
+    setActiveTab("dashboard");
+    setAuthPassword("");
+    showToast("Signed out of all sessions.");
   };
 
   // Device Geolocation
@@ -418,12 +473,19 @@ export default function SavemyITApp() {
     setGeoStatus("Requesting device location coordinates...");
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setLocationFilter("Lagos");
-        setSelectedCountry("Nigeria");
-        setSelectedRegion("Lagos State");
-        setSelectedCity("Lagos");
-        setGeoStatus(`Resolved coordinates (${pos.coords.latitude.toFixed(2)}, ${pos.coords.longitude.toFixed(2)}) → Lagos, Nigeria`);
-        showToast("Device location applied to search!");
+        // Resolved on this device against supported city centres; coordinates are not sent anywhere.
+        const nearest = findNearestSupportedCity(pos.coords.latitude, pos.coords.longitude);
+        const known = nearest && locationTree[nearest.country]?.[nearest.region]?.includes(nearest.city);
+        if (!nearest || !known) {
+          setGeoStatus("No supported city was found near your location. Choose a country, state and city below.");
+          return;
+        }
+        setSelectedCountry(nearest.country);
+        setSelectedRegion(nearest.region);
+        setSelectedCity(nearest.city);
+        setLocationFilter(nearest.city);
+        setGeoStatus(`Nearest supported city: ${nearest.city}, ${nearest.country} (about ${Math.round(nearest.distanceKm)} km away). Change it below if this is wrong.`);
+        showToast(`Location set to ${nearest.city}.`);
       },
       (err) => {
         setGeoStatus(`Location permission denied or timed out (${err.message})`);
@@ -451,20 +513,26 @@ export default function SavemyITApp() {
     setLocationFilter(city);
   };
 
+  const loadAssessment = useCallback(async (oppId: string) => {
+    selectedOppIdRef.current = oppId;
+    setMatchLoading(true);
+    const [match, formPrep] = await Promise.all([
+      fetchOpportunityMatch(oppId).catch(() => null),
+      prepareFormMapping(oppId).catch(() => null)
+    ]);
+    // Ignore responses for an opportunity the user has already navigated away from.
+    if (selectedOppIdRef.current !== oppId) return;
+    setMatchResult(match);
+    setFormPrepResult(formPrep);
+    setMatchLoading(false);
+  }, []);
+
   const handleSelectOpportunity = async (opp: OpportunityRecord) => {
     setSelectedOpp(opp);
+    setMatchResult(null);
+    setFormPrepResult(null);
     setActiveTab("opportunity-detail");
-    try {
-      const [match, formPrep] = await Promise.all([
-        fetchOpportunityMatch(opp.id).catch(() => null),
-        prepareFormMapping(opp.id).catch(() => null)
-      ]);
-      setMatchResult(match);
-      setFormPrepResult(formPrep);
-    } catch {
-      setMatchResult(null);
-      setFormPrepResult(null);
-    }
+    await loadAssessment(opp.id);
   };
 
   const handleCreateApp = async (oppId: string) => {
@@ -473,80 +541,191 @@ export default function SavemyITApp() {
       setApplications((prev) => [newApp, ...prev.filter((a) => a.id !== newApp.id)]);
       setSelectedApp(newApp);
       setActiveTab("application-studio");
-      showToast("Application draft initialized from opportunity!");
+      showToast("Application draft ready. Replace the bracketed placeholders with your own details.");
     } catch (err: unknown) {
       showToast(getErrorMessage(err, "Could not create an application draft."), "error");
     }
   };
 
-  const handleApprove = async (appId: string) => {
+  const refreshApplications = async (focusId?: string) => {
+    const updated = await fetchApplications();
+    setApplications(updated);
+    const focus = focusId ?? selectedApp?.id;
+    if (focus) setSelectedApp(updated.find((a) => a.id === focus) ?? null);
+    return updated;
+  };
+
+  const handleApprove = async (app: ApplicationRecord) => {
+    if (!app.content_hash) return;
+    if (hasPlaceholders(app)) {
+      showToast("Replace the bracketed placeholders in the Application Studio before approving.", "error");
+      return;
+    }
+    if (!confirm(`Approve version ${app.version} of your application to ${app.organization}? Any later edit will require a new approval.`)) return;
+    setApprovalPending(app.id);
     try {
-      await approveApplication(appId, true);
-      const updated = await fetchApplications();
-      setApplications(updated);
-      showToast("Application cryptographically approved for submission!");
+      await approveApplication(app.id, app.content_hash);
+      await refreshApplications(app.id);
+      showToast(`Version ${app.version} approved. Submit it on the employer's site, then record it here.`);
     } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 409) {
+        await refreshApplications(app.id).catch(() => undefined);
+      }
       showToast(getErrorMessage(err, "Could not approve the application."), "error");
+    } finally {
+      setApprovalPending(null);
     }
   };
 
-  const handleSubmit = async (appId: string) => {
+  const handleRecordSubmission = async (app: ApplicationRecord) => {
+    if (!confirm("Confirm that you have submitted this approved version through the employer's own application page. SavemyIT does not send applications for you.")) return;
+    setApprovalPending(app.id);
     try {
-      await submitApplication(appId);
-      const updated = await fetchApplications();
-      setApplications(updated);
-      showToast("Submission verified and completed!");
+      const result = await recordExternalSubmission(app.id);
+      await refreshApplications(app.id);
+      showToast(result.message);
     } catch (err: unknown) {
-      showToast(getErrorMessage(err, "Could not submit the application."), "error");
+      await refreshApplications(app.id).catch(() => undefined);
+      showToast(getErrorMessage(err, "Could not record the submission."), "error");
+    } finally {
+      setApprovalPending(null);
     }
   };
 
-  const handleCVUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleSaveApplication = async (app: ApplicationRecord) => {
+    setAppSaving(true);
+    try {
+      const updated = await updateApplication(app.id, { cover_letter: app.cover_letter, answers: app.answers });
+      await refreshApplications(updated.id);
+      showToast(
+        updated.is_approved
+          ? "Saved."
+          : app.is_approved
+            ? "Saved. The earlier approval no longer applies; review and approve this version again."
+            : "Draft saved."
+      );
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Could not save the application."), "error");
+    } finally {
+      setAppSaving(false);
+    }
+  };
+
+  const updateSelectedAnswer = (index: number, answer: string) => {
+    if (!selectedApp) return;
+    const answers: ApplicationAnswer[] = (selectedApp.answers || []).map((a, i) => (i === index ? { ...a, answer } : a));
+    setSelectedApp({ ...selectedApp, answers });
+  };
+
+  const handleDocumentUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = ""; // allow re-selecting the same file after an error
     if (!file) return;
+    setDocBusy("upload");
     try {
-      showToast("Extracting CV facts...");
-      const extracted = await uploadCVFile(file);
-      await uploadDocument(file, "cv");
-      const updatedDocs = await fetchUserDocuments();
-      setDocuments(updatedDocs);
-      setExtractedReview(extracted);
-      showToast("Document stored in vault & facts parsed for review!");
+      await uploadDocument(file, docUploadType);
+      setDocuments(await fetchUserDocuments());
+      const parseable = /\.(pdf|docx)$/i.test(file.name);
+      if (docUploadType === "cv" && parseable) {
+        try {
+          setExtractedReview(await uploadCVFile(file));
+          showToast("Document stored privately. Review the extracted details below.");
+        } catch (err: unknown) {
+          showToast(`Document stored, but its text could not be read: ${getErrorMessage(err, "unknown error")}`, "error");
+        }
+      } else {
+        showToast("Document stored privately in your vault.");
+      }
     } catch (err: unknown) {
-      showToast(`Failed to parse document: ${getErrorMessage(err, "Unknown error")}`, "error");
+      showToast(getErrorMessage(err, "Document upload failed."), "error");
+    } finally {
+      setDocBusy(null);
+    }
+  };
+
+  const handleDownloadDocument = async (doc: DocumentRecord) => {
+    setDocBusy(doc.id);
+    try {
+      await downloadDocument(doc);
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Download failed."), "error");
+    } finally {
+      setDocBusy(null);
+    }
+  };
+
+  const handleDeleteDocument = async (doc: DocumentRecord) => {
+    if (!confirm(`Delete "${doc.original_filename}" permanently? Applications that attach it will need to be approved again.`)) return;
+    setDocBusy(doc.id);
+    try {
+      await deleteDocument(doc.id);
+      setDocuments((prev) => prev.filter((d) => d.id !== doc.id));
+      showToast("Document deleted.");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Could not delete the document."), "error");
+    } finally {
+      setDocBusy(null);
     }
   };
 
   const handleAcceptExtractedSkills = async (skillsToAdd: string[]) => {
     if (!profile) return;
-    const merged = Array.from(new Set([...profile.skills, ...skillsToAdd]));
-    const updated = { ...profile, skills: merged };
+    const merged = Array.from(new Set([...(profile.skills || []), ...skillsToAdd]));
     try {
-      const res = await updateProfile(updated);
+      const res = await updateProfile({ skills: merged });
       setProfile(res);
       setExtractedReview(null);
-      showToast("Verified skills successfully merged into profile!");
-    } catch {
-      showToast("Error updating profile", "error");
+      showToast("Skills added to your profile as self-reported.");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Error updating profile"), "error");
+    }
+  };
+
+  const handleSavePersonalInfo = async () => {
+    if (!profile) return;
+    try {
+      const res = await updateProfile({
+        full_name: profile.full_name,
+        phone: profile.phone,
+        state_of_origin: profile.state_of_origin,
+        lga_of_origin: profile.lga_of_origin,
+        state_of_residence: profile.state_of_residence,
+        nationality: profile.nationality
+      });
+      setProfile(res);
+      showToast("Personal information saved.");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Could not save personal information."), "error");
     }
   };
 
   const handleAddEducation = async () => {
-    if (!profile || !newEduInst || !newEduCourse) return;
+    if (!profile) return;
+    if (!newEduInst.trim() || !newEduCourse.trim()) {
+      showToast("Institution and course of study are required.", "error");
+      return;
+    }
     const newEntry = {
       id: `edu_${Date.now()}`,
-      institution: newEduInst,
-      course: newEduCourse,
-      graduation_year: newEduYear || undefined,
+      institution: newEduInst.trim(),
+      course: newEduCourse.trim(),
+      level: newEduLevel.trim() || undefined,
+      graduation_year: newEduYear.trim() || undefined,
       is_verified: false,
       provenance: "self_reported"
     };
-    const updated = { ...profile, education: [...(profile.education || []), newEntry] };
-    const res = await updateProfile(updated);
-    setProfile(res);
-    setNewEduInst("");
-    setNewEduCourse("");
-    showToast("Academic qualification added!");
+    try {
+      const res = await updateProfile({ education: [...(profile.education || []), newEntry] });
+      setProfile(res);
+      setNewEduInst("");
+      setNewEduCourse("");
+      setNewEduYear("");
+      setNewEduLevel("");
+      showToast("Academic record added.");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Could not add the academic record."), "error");
+    }
   };
 
   const handleAddPreferredLocation = async () => {
@@ -567,9 +746,13 @@ export default function SavemyITApp() {
       locations: [...existing, newLoc],
       preferred_cities: selectedCity ? Array.from(new Set([...(profile.preferences?.preferred_cities || []), selectedCity])) : profile.preferences?.preferred_cities
     };
-    const res = await updateProfile({ preferences: updatedPrefs });
-    setProfile(res);
-    showToast(`Added ${selectedCity || selectedCountry} to preferred locations!`);
+    try {
+      const res = await updateProfile({ preferences: updatedPrefs });
+      setProfile(res);
+      showToast(`Added ${selectedCity || selectedCountry} to preferred locations.`);
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Could not save the location."), "error");
+    }
   };
 
   const handleRemoveLocation = async (idx: number) => {
@@ -582,9 +765,13 @@ export default function SavemyITApp() {
       locations: existing,
       preferred_cities: updatedCities
     };
-    const res = await updateProfile({ preferences: updatedPrefs });
-    setProfile(res);
-    showToast(`Removed location from target list.`);
+    try {
+      const res = await updateProfile({ preferences: updatedPrefs });
+      setProfile(res);
+      showToast("Removed location from target list.");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Could not remove the location."), "error");
+    }
   };
 
   // ── Core Skills & Competencies handlers ───────────────────────────────────
@@ -705,16 +892,9 @@ export default function SavemyITApp() {
       const updated = await updateProfile(updatePayload);
       setProfile(updated);
       setShowContextModal(false);
-      showToast("Profile updated! Refreshing eligibility assessment...");
+      showToast("Profile updated. Refreshing the fit assessment…");
       // Re-run match and form mapping for current opportunity
-      if (selectedOpp) {
-        const [match, formPrep] = await Promise.all([
-          fetchOpportunityMatch(selectedOpp.id).catch(() => null),
-          prepareFormMapping(selectedOpp.id).catch(() => null)
-        ]);
-        setMatchResult(match);
-        setFormPrepResult(formPrep);
-      }
+      if (selectedOpp) await loadAssessment(selectedOpp.id);
     } catch (err: unknown) {
       showToast(getErrorMessage(err, "Failed to save."), "error");
     }
@@ -724,13 +904,8 @@ export default function SavemyITApp() {
     if (!selectedOpp) return;
     setSkillsLoading(true);
     try {
-      const [match, formPrep] = await Promise.all([
-        fetchOpportunityMatch(selectedOpp.id).catch(() => null),
-        prepareFormMapping(selectedOpp.id).catch(() => null)
-      ]);
-      setMatchResult(match);
-      setFormPrepResult(formPrep);
-      showToast("Eligibility assessment refreshed!");
+      await loadAssessment(selectedOpp.id);
+      showToast("Fit assessment refreshed.");
     } catch {
       showToast("Could not refresh assessment.", "error");
     } finally {
@@ -820,7 +995,7 @@ export default function SavemyITApp() {
                 <p className="text-xs text-muted">Personal Application Agent</p>
               </div>
             </div>
-            <button onClick={toggleTheme} className="p-2 rounded-lg text-muted hover:text-foreground transition">
+            <button type="button" onClick={toggleTheme} aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"} className="p-2 rounded-lg text-muted hover:text-foreground transition">
               {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
             </button>
           </div>
@@ -846,10 +1021,12 @@ export default function SavemyITApp() {
           {authView === "login" && (
             <form onSubmit={handleLogin} className="space-y-4">
               <div>
-                <label className="text-xs font-semibold block mb-1">Email or Username</label>
+                <label htmlFor="login-identifier" className="text-xs font-semibold block mb-1">Email or Username</label>
                 <input
+                  id="login-identifier"
                   type="text"
                   required
+                  autoComplete="username"
                   value={authEmail}
                   onChange={(e) => {
                     setAuthEmail(e.target.value);
@@ -862,7 +1039,7 @@ export default function SavemyITApp() {
 
               <div>
                 <div className="flex justify-between items-center mb-1">
-                  <label className="text-xs font-semibold">Password</label>
+                  <label htmlFor="login-password" className="text-xs font-semibold">Password</label>
                   <button
                     type="button"
                     onClick={() => {
@@ -876,6 +1053,7 @@ export default function SavemyITApp() {
                 </div>
                 <div className="relative">
                   <input
+                    id="login-password"
                     type={showPassword ? "text" : "password"}
                     required
                     autoComplete="current-password"
@@ -932,8 +1110,10 @@ export default function SavemyITApp() {
           {authView === "register" && (
             <form onSubmit={handleRegister} className="space-y-4">
               <div>
-                <label className="text-xs font-semibold block mb-1">Full Legal Name</label>
+                <label htmlFor="register-full-name" className="text-xs font-semibold block mb-1">Full Legal Name</label>
                 <input
+                  id="register-full-name"
+                  autoComplete="name"
                   type="text"
                   required
                   value={authFullName}
@@ -945,9 +1125,11 @@ export default function SavemyITApp() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-semibold block mb-1">Profile Name</label>
+                  <label htmlFor="register-display-name" className="text-xs font-semibold block mb-1">Profile Name</label>
                   <input
-                    type="text"
+                    id="register-display-name"
+                  autoComplete="nickname"
+                  type="text"
                     value={authDisplayName}
                     onChange={(e) => setAuthDisplayName(e.target.value)}
                     placeholder="e.g. Alex"
@@ -955,9 +1137,11 @@ export default function SavemyITApp() {
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold block mb-1">Username</label>
+                  <label htmlFor="register-username" className="text-xs font-semibold block mb-1">Username</label>
                   <input
-                    type="text"
+                    id="register-username"
+                  autoComplete="username"
+                  type="text"
                     value={authUsername}
                     onChange={(e) => setAuthUsername(e.target.value)}
                     placeholder="alexm"
@@ -967,8 +1151,10 @@ export default function SavemyITApp() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold block mb-1">Email Address</label>
+                <label htmlFor="register-email" className="text-xs font-semibold block mb-1">Email Address</label>
                 <input
+                  id="register-email"
+                  autoComplete="email"
                   type="email"
                   required
                   value={authEmail}
@@ -979,10 +1165,12 @@ export default function SavemyITApp() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold block mb-1">Password</label>
+                <label htmlFor="register-password" className="text-xs font-semibold block mb-1">Password (8+ characters)</label>
                 <input
+                  id="register-password"
                   type="password"
                   required
+                  minLength={8}
                   autoComplete="new-password"
                   value={authPassword}
                   onChange={(e) => setAuthPassword(e.target.value)}
@@ -1015,8 +1203,10 @@ export default function SavemyITApp() {
               <h2 className="text-base font-bold">Reset Password</h2>
               <p className="text-xs text-muted">Enter your account email to receive reset instructions.</p>
               <div>
-                <label className="text-xs font-semibold block mb-1">Account Email</label>
+                <label htmlFor="forgot-email" className="text-xs font-semibold block mb-1">Account Email</label>
                 <input
+                  id="forgot-email"
+                  autoComplete="email"
                   type="email"
                   required
                   value={authEmail}
@@ -1045,10 +1235,13 @@ export default function SavemyITApp() {
             <form onSubmit={handleConfirmReset} className="space-y-4">
               <h2 className="text-base font-bold">Set New Password</h2>
               <div>
-                <label className="text-xs font-semibold block mb-1">New Password (8+ characters)</label>
+                <label htmlFor="reset-password" className="text-xs font-semibold block mb-1">New Password (8+ characters)</label>
                 <input
+                  id="reset-password"
                   type="password"
                   required
+                  minLength={8}
+                  autoComplete="new-password"
                   value={newPasswordInput}
                   onChange={(e) => setNewPasswordInput(e.target.value)}
                   placeholder="••••••••"
@@ -1066,6 +1259,7 @@ export default function SavemyITApp() {
 
           {notification && (
             <div
+              role={notification.type === "error" ? "alert" : "status"}
               className={`text-xs p-3 rounded-lg border font-medium ${
                 notification.type === "error"
                   ? "bg-danger-soft text-danger border-danger/30"
@@ -1081,6 +1275,7 @@ export default function SavemyITApp() {
   }
 
   const displayName = user.display_name || user.full_name || "Scholar";
+  const profileCompleteness = computeProfileCompleteness(profile, skillRecords);
   const userInitials = displayName.split(" ").map((n: string) => n[0]).join("").toUpperCase().slice(0, 2);
 
   return (
@@ -1107,8 +1302,10 @@ export default function SavemyITApp() {
               </div>
             </div>
             <button
+              type="button"
               onClick={toggleTheme}
               title="Toggle Theme"
+              aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
               className="p-1.5 rounded-lg text-muted hover:text-foreground transition"
             >
               {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
@@ -1118,6 +1315,7 @@ export default function SavemyITApp() {
           <nav className="p-4 space-y-1" onClickCapture={() => setMobileNavOpen(false)}>
             <button
               onClick={() => setActiveTab("dashboard")}
+              aria-current={activeTab === "dashboard" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === "dashboard" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
@@ -1128,6 +1326,7 @@ export default function SavemyITApp() {
 
             <button
               onClick={() => setActiveTab("profile")}
+              aria-current={activeTab === "profile" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === "profile" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
@@ -1138,6 +1337,7 @@ export default function SavemyITApp() {
 
             <button
               onClick={() => setActiveTab("opportunities")}
+              aria-current={activeTab === "opportunities" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === "opportunities" || activeTab === "opportunity-detail" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
@@ -1148,6 +1348,7 @@ export default function SavemyITApp() {
 
             <button
               onClick={() => setActiveTab("preferences")}
+              aria-current={activeTab === "preferences" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === "preferences" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
@@ -1158,6 +1359,7 @@ export default function SavemyITApp() {
 
             <button
               onClick={() => setActiveTab("documents")}
+              aria-current={activeTab === "documents" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === "documents" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
@@ -1168,6 +1370,7 @@ export default function SavemyITApp() {
 
             <button
               onClick={() => setActiveTab("applications")}
+              aria-current={activeTab === "applications" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === "applications" || activeTab === "application-studio" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
@@ -1178,6 +1381,7 @@ export default function SavemyITApp() {
 
             <button
               onClick={() => setActiveTab("safety")}
+              aria-current={activeTab === "safety" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === "safety" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
@@ -1188,6 +1392,7 @@ export default function SavemyITApp() {
 
             <button
               onClick={() => setActiveTab("settings")}
+              aria-current={activeTab === "settings" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === "settings" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
               }`}
@@ -1210,8 +1415,10 @@ export default function SavemyITApp() {
             </div>
           </div>
           <button
+            type="button"
             onClick={handleLogout}
             title="Sign Out"
+            aria-label="Sign out"
             className="text-muted hover:text-danger transition p-1"
           >
             <LogOut size={16} />
@@ -1244,6 +1451,7 @@ export default function SavemyITApp() {
           <div className="flex items-center gap-2 sm:gap-4 min-w-0">
             {notification && (
               <div
+                role={notification.type === "error" ? "alert" : "status"}
                 className={`text-xs px-3 py-1.5 rounded-md border font-medium ${
                   notification.type === "error"
                     ? "bg-danger-soft text-danger border-danger/30"
@@ -1269,7 +1477,7 @@ export default function SavemyITApp() {
                 <div>
                   <h2 className="text-xl font-bold">Welcome back, {displayName}</h2>
                   <p className="text-sm text-muted mt-1">
-                    Your personal agent has synchronized multi-disciplinary internship feeds and prepared your profile for automated application form filling.
+                    Find internship and SIWES listings from employer sources, keep your professional identity current, and prepare applications that you approve and then submit on the employer&apos;s own site.
                   </p>
                 </div>
                 <button
@@ -1284,17 +1492,17 @@ export default function SavemyITApp() {
               <div className="grid grid-cols-4 gap-4">
                 <div className={`p-5 rounded-xl border shadow-sm ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                   <p className="text-xs font-semibold text-muted uppercase tracking-wider">Profile Status</p>
-                  <p className="text-2xl font-bold mt-2">
-                    {profile?.skills?.length ? "94%" : "40%"}
-                  </p>
+                  <p className="text-2xl font-bold mt-2">{profileCompleteness.percentage}%</p>
                   <p className="text-xs text-accent-text mt-1 font-medium">
-                    {profile?.skills?.length ? "All core sections completed" : "Add skills & qualifications"}
+                    {profileCompleteness.missing.length
+                      ? `Missing: ${profileCompleteness.missing.slice(0, 3).join(", ")}${profileCompleteness.missing.length > 3 ? "…" : ""}`
+                      : "Key sections completed"}
                   </p>
                 </div>
                 <div className={`p-5 rounded-xl border shadow-sm ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                   <p className="text-xs font-semibold text-muted uppercase tracking-wider">Discovered Roles</p>
                   <p className="text-2xl font-bold mt-2">{opportunities.length}</p>
-                  <p className="text-xs text-muted mt-1">Live + Curated feeds</p>
+                  <p className="text-xs text-muted mt-1">From the latest search</p>
                 </div>
                 <div className={`p-5 rounded-xl border shadow-sm ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                   <p className="text-xs font-semibold text-muted uppercase tracking-wider">Applications Prepared</p>
@@ -1306,9 +1514,22 @@ export default function SavemyITApp() {
                   <p className="text-2xl font-bold text-accent-text mt-2">
                     {applications.filter((a) => a.status === "Submitted").length}
                   </p>
-                  <p className="text-xs text-accent-text mt-1 font-medium">Cryptographically sealed</p>
+                  <p className="text-xs text-accent-text mt-1 font-medium">Recorded by you after submitting externally</p>
                 </div>
               </div>
+            </div>
+          )}
+
+          {(activeTab === "profile" || activeTab === "preferences") && !profile && (
+            <div role="alert" className="p-8 rounded-xl border border-ui-border bg-surface text-center space-y-3">
+              <p className="text-sm font-semibold">Your profile could not be loaded.</p>
+              <button
+                type="button"
+                onClick={() => void loadUserData()}
+                className="bg-accent text-on-accent text-xs px-4 py-2 rounded-lg font-semibold"
+              >
+                Try again
+              </button>
             </div>
           )}
 
@@ -1319,11 +1540,11 @@ export default function SavemyITApp() {
                 <div>
                   <h2 className="text-lg font-bold">Expanded Professional Identity Profile</h2>
                   <p className="text-xs text-muted mt-0.5">
-                    SavemyIT maps these verified facts into application forms, cover letters, and tailored Q&A answers.
+                    SavemyIT uses the details you save here to prepare form answers, cover letters and question drafts. Everything is self-reported unless you attach evidence.
                   </p>
                 </div>
                 <span className="text-xs bg-accent-soft text-accent-text font-semibold px-3 py-1 rounded-full border border-accent/30">
-                  Form Auto-Fill Ready
+                  Profile {profileCompleteness.percentage}% complete
                 </span>
               </div>
 
@@ -1331,7 +1552,7 @@ export default function SavemyITApp() {
               <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <h3 className="text-sm font-bold uppercase tracking-wider">A. Personal & Nigerian Identifiers</h3>
                 <div className="grid grid-cols-3 gap-4 text-xs">
-                  <div>
+                  <label className="block">
                     <span className="font-semibold text-muted block mb-1">Full Legal Name</span>
                     <input
                       type="text"
@@ -1339,8 +1560,8 @@ export default function SavemyITApp() {
                       onChange={(e) => setProfile({ ...profile, full_name: e.target.value })}
                       className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     />
-                  </div>
-                  <div>
+                  </label>
+                  <label className="block">
                     <span className="font-semibold text-muted block mb-1">State of Origin (Optional)</span>
                     <input
                       type="text"
@@ -1349,8 +1570,8 @@ export default function SavemyITApp() {
                       onChange={(e) => setProfile({ ...profile, state_of_origin: e.target.value })}
                       className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     />
-                  </div>
-                  <div>
+                  </label>
+                  <label className="block">
                     <span className="font-semibold text-muted block mb-1">LGA of Origin</span>
                     <input
                       type="text"
@@ -1359,8 +1580,8 @@ export default function SavemyITApp() {
                       onChange={(e) => setProfile({ ...profile, lga_of_origin: e.target.value })}
                       className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     />
-                  </div>
-                  <div>
+                  </label>
+                  <label className="block">
                     <span className="font-semibold text-muted block mb-1">Current State of Residence</span>
                     <input
                       type="text"
@@ -1368,8 +1589,8 @@ export default function SavemyITApp() {
                       onChange={(e) => setProfile({ ...profile, state_of_residence: e.target.value })}
                       className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     />
-                  </div>
-                  <div>
+                  </label>
+                  <label className="block">
                     <span className="font-semibold text-muted block mb-1">WhatsApp / Phone Number</span>
                     <input
                       type="text"
@@ -1377,28 +1598,21 @@ export default function SavemyITApp() {
                       onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
                       className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     />
-                  </div>
-                  <div>
+                  </label>
+                  <label className="block">
                     <span className="font-semibold text-muted block mb-1">Nationality</span>
                     <input
                       type="text"
-                      value={profile.nationality || "Nigerian"}
+                      placeholder="e.g. Nigerian"
+                      value={profile.nationality || ""}
                       onChange={(e) => setProfile({ ...profile, nationality: e.target.value })}
                       className={`w-full px-3 py-1.5 border rounded ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     />
-                  </div>
+                  </label>
                 </div>
                 <button
-                  onClick={async () => {
-                    await updateProfile({
-                      phone: profile.phone,
-                      state_of_origin: profile.state_of_origin,
-                      lga_of_origin: profile.lga_of_origin,
-                      state_of_residence: profile.state_of_residence,
-                      nationality: profile.nationality
-                    });
-                    showToast("Personal identifiers saved successfully!");
-                  }}
+                  type="button"
+                  onClick={handleSavePersonalInfo}
                   className="bg-accent text-on-accent text-xs px-3.5 py-1.5 rounded font-medium hover:bg-accent-hover transition"
                 >
                   Save Personal Info
@@ -1413,7 +1627,7 @@ export default function SavemyITApp() {
                     <div key={edu.id} className={`p-3 rounded-lg border flex justify-between items-center text-xs ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface-inset border-ui-border"}`}>
                       <div>
                         <p className="font-bold">{edu.institution}</p>
-                        <p className="text-muted">{edu.course} • Graduation: {edu.graduation_year} • CGPA: {edu.gpa || "N/A"}</p>
+                        <p className="text-muted">{edu.course}{edu.level ? ` • ${edu.level}` : ""} • Graduation: {edu.graduation_year || "Not stated"} • CGPA: {edu.gpa || "Not stated"}</p>
                       </div>
                       <span className="text-[11px] bg-accent-soft text-accent-text px-2 py-0.5 rounded font-medium">
                         {edu.provenance}
@@ -1424,9 +1638,10 @@ export default function SavemyITApp() {
 
                 <div className={`p-4 rounded-lg border space-y-3 ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface-inset border-ui-border"}`}>
                   <p className="text-xs font-bold text-muted">Add Academic Record:</p>
-                  <div className="grid grid-cols-3 gap-3">
+                  <div className="grid grid-cols-2 gap-3">
                     <input
                       type="text"
+                      aria-label="Institution"
                       placeholder="Institution (e.g. University of Lagos)"
                       value={newEduInst}
                       onChange={(e) => setNewEduInst(e.target.value)}
@@ -1434,6 +1649,7 @@ export default function SavemyITApp() {
                     />
                     <input
                       type="text"
+                      aria-label="Course of study"
                       placeholder="Course of Study (e.g. Accounting)"
                       value={newEduCourse}
                       onChange={(e) => setNewEduCourse(e.target.value)}
@@ -1441,6 +1657,16 @@ export default function SavemyITApp() {
                     />
                     <input
                       type="text"
+                      aria-label="Current level"
+                      placeholder="Level (e.g. 300 Level, Undergraduate, HND)"
+                      value={newEduLevel}
+                      onChange={(e) => setNewEduLevel(e.target.value)}
+                      className={`px-3 py-1.5 border rounded text-xs ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}
+                    />
+                    <input
+                      type="text"
+                      aria-label="Graduation year"
+                      inputMode="numeric"
                       placeholder="Graduation Year (e.g. 2026)"
                       value={newEduYear}
                       onChange={(e) => setNewEduYear(e.target.value)}
@@ -1488,9 +1714,9 @@ export default function SavemyITApp() {
                             {skill.years_of_experience != null && <span className="text-[10px] text-muted">{skill.years_of_experience}yr{skill.years_of_experience !== 1 ? "s" : ""}</span>}
                           </div>
                         </div>
-                        <div className="flex items-center gap-1 ml-2 opacity-0 group-hover:opacity-100 transition">
+                        <div className="flex items-center gap-1 ml-2 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition">
                           <button onClick={() => openEditSkillModal(skill)} className="text-xs text-muted hover:text-accent-text px-2 py-1 rounded">Edit</button>
-                          <button onClick={() => handleDeleteSkill(skill.id)} className="text-xs text-muted hover:text-danger px-2 py-1 rounded"><Trash2 size={12} /></button>
+                          <button onClick={() => handleDeleteSkill(skill.id)} aria-label={`Remove skill ${skill.name}`} className="text-xs text-muted hover:text-danger px-2 py-1 rounded"><Trash2 size={12} /></button>
                         </div>
                       </div>
                     ))}
@@ -1546,7 +1772,7 @@ export default function SavemyITApp() {
                               {socialConsentPending === sp.id ? "..." : "Grant Consent"}
                             </button>
                           )}
-                          <button onClick={() => handleDeleteSocialProfile(sp.id, sp.platform)} className="opacity-0 group-hover:opacity-100 text-xs text-muted hover:text-danger px-2 py-1 rounded transition">
+                          <button onClick={() => handleDeleteSocialProfile(sp.id, sp.platform)} aria-label={`Remove ${sp.platform} profile link`} className="sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 text-xs text-muted hover:text-danger px-2 py-1 rounded transition">
                             <Trash2 size={12} />
                           </button>
                         </div>
@@ -1592,6 +1818,7 @@ export default function SavemyITApp() {
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
+                      aria-label="Search by role title or company"
                       placeholder="Role title or company (e.g. Advisory, Agronomy, Engineering)..."
                       className={`w-full pl-10 pr-4 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                     />
@@ -1599,6 +1826,7 @@ export default function SavemyITApp() {
 
                   <div>
                     <select
+                      aria-label="Discipline"
                       value={selectedDiscipline}
                       onChange={(e) => setSelectedDiscipline(e.target.value)}
                       className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
@@ -1664,15 +1892,21 @@ export default function SavemyITApp() {
 
                 {/* Undergraduate-only filter toggle (Issue 8) */}
                 <div className="flex items-center gap-3 py-2 px-3 rounded-lg bg-accent-soft border border-accent/30">
-                  <label className="flex items-center gap-2 cursor-pointer select-none">
-                    <div
-                      onClick={() => { setUndergraduateOnly(v => !v); }}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={undergraduateOnly}
+                    onClick={() => setUndergraduateOnly(v => !v)}
+                    className="flex items-center gap-2 cursor-pointer select-none"
+                  >
+                    <span
+                      aria-hidden="true"
                       className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${undergraduateOnly ? "bg-accent" : "bg-surface-inset"}`}
                     >
                       <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-surface shadow transition-transform ${undergraduateOnly ? "translate-x-5" : "translate-x-1"}`} />
-                    </div>
+                    </span>
                     <span className="text-xs font-semibold text-accent-text">Undergraduate Internships Only</span>
-                  </label>
+                  </button>
                   <span className="text-[11px] text-muted flex-1">Restrict results to SIWES placements and undergraduate internships. Toggle off to see all opportunity types.</span>
                 </div>
                 <div className="grid grid-cols-2 gap-3 items-end">
@@ -1799,7 +2033,7 @@ export default function SavemyITApp() {
                             onClick={() => handleSelectOpportunity(opp)}
                             className="text-xs bg-sidebar hover:bg-sidebar-hover text-on-accent px-3.5 py-2 rounded-lg font-medium transition"
                           >
-                            Inspect & Auto-Fill
+                            Inspect &amp; Prepare
                           </button>
                         )}
                       </div>
@@ -1826,7 +2060,7 @@ export default function SavemyITApp() {
                     <span className="text-xs font-semibold text-accent-text uppercase">{selectedOpp.organization}</span>
                     <h2 className="text-xl font-bold mt-1">{selectedOpp.title}</h2>
                     <p className="text-sm text-muted mt-1">
-                      {selectedOpp.location} • {selectedOpp.duration} • Deadline: {selectedOpp.deadline}
+                      {selectedOpp.location}{selectedOpp.duration ? ` • ${selectedOpp.duration}` : ""} • Deadline: {selectedOpp.deadline || "Not provided by source"}
                     </p>
                   </div>
 
@@ -1841,7 +2075,7 @@ export default function SavemyITApp() {
                     <div className="flex justify-between items-center">
                       <h4 className="text-xs font-bold uppercase tracking-wider text-accent-text">Application Readiness</h4>
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-accent-text">{formPrepResult?.completeness_percentage ?? 90}% Ready</span>
+                        <span className="text-xs font-bold text-accent-text">{formPrepResult ? `${formPrepResult.completeness_percentage}% of required fields filled` : matchLoading ? "Checking…" : "Unavailable"}</span>
                         <button onClick={refreshOpportunityAssessment} disabled={skillsLoading} className="text-[10px] text-muted hover:text-accent-text flex items-center gap-1 transition"><RefreshCw size={10} className={skillsLoading ? "animate-spin" : ""} /> Refresh</button>
                       </div>
                     </div>
@@ -1882,36 +2116,11 @@ export default function SavemyITApp() {
                 {/* Match Evaluation with Missing Skills Add-to-Profile */}
                 <div className={`p-6 rounded-xl border shadow-sm space-y-5 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                   <h3 className="text-sm font-bold uppercase tracking-wider">Algorithmic Fit Assessment</h3>
-                  {matchResult ? (
-                    <div className="space-y-4">
-                      <div className="flex items-center gap-3">
-                        <div className="text-3xl font-extrabold text-accent-text">{matchResult.overall_match_percentage}%</div>
-                        <span className="text-xs text-muted font-medium">Estimated Match Score</span>
-                      </div>
-                      <div className="text-xs text-muted bg-surface-inset p-3 rounded-lg border border-ui-border leading-relaxed">{matchResult.explanation}</div>
-                      {matchResult.skills_match.length > 0 && (
-                        <div>
-                          <p className="text-xs font-semibold mb-1.5">Matching Competencies</p>
-                          <div className="flex flex-wrap gap-1">
-                            {matchResult.skills_match.map((s: string) => (<span key={s} className="text-[11px] bg-accent-soft text-accent-text px-2 py-0.5 rounded font-medium">&#10003; {s}</span>))}
-                          </div>
-                        </div>
-                      )}
-                      {matchResult.missing_skills && matchResult.missing_skills.length > 0 && (
-                        <div>
-                          <p className="text-xs font-semibold text-danger mb-1.5">Missing Skills — Add to Profile</p>
-                          <div className="flex flex-wrap gap-1.5">
-                            {matchResult.missing_skills.map((s: string) => (
-                              <button key={s} onClick={() => openAddSkillModal({ name: s, category: "Technical" })} className="text-[11px] bg-danger-soft text-danger border border-danger/30 px-2.5 py-1 rounded font-medium hover:bg-accent hover:text-foreground hover:border-accent transition">+ Add {s}</button>
-                            ))}
-                          </div>
-                          <p className="text-[10px] text-muted mt-1.5">Adding missing skills saves them to your Professional Identity and re-evaluates your fit score.</p>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="text-xs text-muted">Evaluating match...</p>
-                  )}
+                  <MatchAssessment
+                    match={matchResult}
+                    loading={matchLoading}
+                    onAddSkill={(skill) => openAddSkillModal({ name: skill, category: "Technical" })}
+                  />
                 </div>
               </div>
             </div>
@@ -2081,12 +2290,13 @@ export default function SavemyITApp() {
               <div className="space-y-3 max-w-lg">
                 <h3 className="text-xs font-bold text-muted uppercase tracking-wider">Security & Sessions</h3>
                 <div className="p-3 bg-surface-inset rounded-lg text-xs space-y-1">
-                  <p className="font-semibold">Email Verification Status: Verified</p>
-                  <p className="text-muted">Password recovery is safely handled via the login screen&apos;s secure Forgot password flow.</p>
+                  <p className="font-semibold">Sign-in email: {user.email}</p>
+                  <p className="text-muted">SavemyIT does not verify email ownership. Password changes use the Forgot password flow on the sign-in screen, which signs out every session.</p>
                 </div>
                 <button
+                  type="button"
                   onClick={handleLogout}
-                  className="bg-danger-soft hover:bg-danger-soft text-on-accent text-xs px-4 py-2 rounded-lg font-semibold transition"
+                  className="bg-danger-soft hover:bg-surface-inset text-danger border border-danger/30 text-xs px-4 py-2 rounded-lg font-semibold transition"
                 >
                   Sign Out of All Sessions
                 </button>
@@ -2101,13 +2311,31 @@ export default function SavemyITApp() {
                 <div>
                   <h2 className="text-lg font-bold">Secure Document Vault</h2>
                   <p className="text-xs text-muted mt-0.5">
-                    Privately stored CVs, transcripts, and certificates. Strict ownership verification on every access request.
+                    Privately stored CVs, transcripts and certificates (PDF, DOCX, PNG or JPG, up to 10 MB). Only you can list, download or delete your documents.
                   </p>
                 </div>
-                <label className="bg-accent hover:bg-accent-hover text-on-accent text-xs font-semibold px-4 py-2 rounded-lg cursor-pointer transition shadow-sm flex items-center gap-2">
-                  <Upload size={14} /> Upload Document
-                  <input type="file" onChange={handleCVUpload} className="hidden" />
-                </label>
+                <div className="flex flex-wrap items-end gap-2">
+                  <label className="text-xs font-semibold">
+                    Document type
+                    <select
+                      value={docUploadType}
+                      onChange={(e) => setDocUploadType(e.target.value)}
+                      className="mt-1 block px-3 py-2 border border-ui-border rounded-lg text-xs bg-surface"
+                    >
+                      {DOCUMENT_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                    </select>
+                  </label>
+                  <label className={`bg-accent hover:bg-accent-hover text-on-accent text-xs font-semibold px-4 py-2 rounded-lg cursor-pointer transition shadow-sm flex items-center gap-2 focus-within:ring-2 focus-within:ring-[var(--focus-ring)] ${docBusy === "upload" ? "opacity-60 pointer-events-none" : ""}`}>
+                    <Upload size={14} /> {docBusy === "upload" ? "Uploading…" : "Upload Document"}
+                    <input
+                      type="file"
+                      accept=".pdf,.docx,.png,.jpg,.jpeg"
+                      onChange={handleDocumentUpload}
+                      disabled={docBusy === "upload"}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
               </div>
 
               {extractedReview && (
@@ -2145,24 +2373,42 @@ export default function SavemyITApp() {
 
               {documents.length === 0 ? (
                 <div className="text-center py-12 text-xs text-muted">
-                  No documents in vault. Upload your CV or academic transcript to begin fact extraction.
+                  No documents in your vault yet. Choose a document type and upload your CV, transcript or certificates. CVs in PDF or DOCX are also scanned for details you can review.
                 </div>
               ) : (
                 <div className="divide-y divide-ui-border/40">
                   {documents.map((doc) => (
-                    <div key={doc.id} className="py-3 flex items-center justify-between">
-                      <div className="flex items-center gap-3">
+                    <div key={doc.id} className="py-3 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
                         <FileText className="text-accent-text" size={20} />
                         <div>
-                          <p className="text-xs font-bold">{doc.original_filename}</p>
+                          <p className="text-xs font-bold truncate">{doc.original_filename}</p>
                           <p className="text-[11px] text-muted">
-                            Type: {doc.document_type} • Size: {(doc.file_size / 1024).toFixed(1)} KB • Provenance: {doc.provenance}
+                            Type: {DOCUMENT_TYPES.find((t) => t.value === doc.document_type)?.label ?? doc.document_type} • Size: {(doc.file_size / 1024).toFixed(1)} KB • {doc.provenance === "user_upload" ? "Uploaded by you" : doc.provenance}
                           </p>
                         </div>
                       </div>
-                      <span className="text-[11px] bg-accent-soft text-accent-text px-2 py-0.5 rounded font-medium">
-                        Private & Encrypted
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[11px] bg-accent-soft text-accent-text px-2 py-0.5 rounded font-medium">Private</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadDocument(doc)}
+                          disabled={docBusy === doc.id}
+                          aria-label={`Download ${doc.original_filename}`}
+                          className="p-1.5 rounded text-muted hover:text-accent-text disabled:opacity-50"
+                        >
+                          <Download size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteDocument(doc)}
+                          disabled={docBusy === doc.id}
+                          aria-label={`Delete ${doc.original_filename}`}
+                          className="p-1.5 rounded text-muted hover:text-danger disabled:opacity-50"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -2179,7 +2425,7 @@ export default function SavemyITApp() {
                   <div>
                     <h2 className="text-lg font-bold">Agent Approval & Submission Safety Gate</h2>
                     <p className="text-xs text-muted mt-0.5">
-                      Isolated multi-tenant safety system: The backend independently verifies user ownership and cryptographic approval prior to authorizing submission.
+                      You approve an exact version of each application; its SHA-256 hash records what you approved, and any later edit (letter, answers or attachments) cancels the approval. SavemyIT never sends applications to employers: after approving, submit on the employer&apos;s page and record it here.
                     </p>
                   </div>
                 </div>
@@ -2204,7 +2450,7 @@ export default function SavemyITApp() {
                             : "bg-surface-inset text-muted"
                         }`}
                       >
-                        {app.is_approved ? "Approved & Hash Sealed" : "Pending Explicit Approval"}
+                        {app.status === "Submitted" || app.is_approved ? applicationStatusLabel(app) : "Awaiting your approval"}
                       </span>
                     </div>
 
@@ -2219,26 +2465,47 @@ export default function SavemyITApp() {
                       </div>
                     </div>
 
-                    <div className="flex justify-end gap-3 pt-2">
+                    {!app.is_approved && app.status !== "Submitted" && hasPlaceholders(app) && (
+                      <p role="note" className="text-xs text-warning bg-warning-soft border border-warning/30 rounded-lg p-3">
+                        This draft still contains bracketed placeholders. Replace them with your own accurate details in the Application Studio before approving.
+                      </p>
+                    )}
+                    <div className="flex flex-wrap justify-end gap-3 pt-2">
                       {!app.is_approved && app.status !== "Submitted" && (
                         <button
-                          onClick={() => handleApprove(app.id)}
-                          className="bg-accent hover:bg-accent-hover text-on-accent text-xs px-4 py-2 rounded-lg font-semibold transition"
+                          type="button"
+                          onClick={() => void handleApprove(app)}
+                          disabled={approvalPending === app.id || hasPlaceholders(app)}
+                          className="bg-accent hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed text-on-accent text-xs px-4 py-2 rounded-lg font-semibold transition"
                         >
-                          Explicitly Approve Version {app.version}
+                          {approvalPending === app.id ? "Approving…" : `Approve Version ${app.version}`}
                         </button>
                       )}
                       {app.is_approved && app.status !== "Submitted" && (
-                        <button
-                          onClick={() => handleSubmit(app.id)}
-                          className="bg-sidebar hover:bg-sidebar-hover text-on-accent text-xs px-4 py-2 rounded-lg font-semibold transition"
-                        >
-                          Authorize Submission →
-                        </button>
+                        <>
+                          {app.opportunity_url && (
+                            <a
+                              href={app.opportunity_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="border border-ui-border text-xs px-4 py-2 rounded-lg font-semibold flex items-center gap-1.5 hover:bg-surface-inset transition"
+                            >
+                              Open employer application page <ExternalLink size={12} />
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleRecordSubmission(app)}
+                            disabled={approvalPending === app.id}
+                            className="bg-sidebar hover:bg-sidebar-hover disabled:opacity-50 text-on-accent text-xs px-4 py-2 rounded-lg font-semibold transition"
+                          >
+                            I submitted this version on the employer&apos;s site
+                          </button>
+                        </>
                       )}
                       {app.status === "Submitted" && (
                         <span className="text-xs font-semibold text-accent-text flex items-center gap-1.5">
-                          <CheckCircle2 size={16} /> Submitted Successfully
+                          <CheckCircle2 size={16} /> Recorded as submitted by you{app.submission_date ? ` on ${app.submission_date}` : ""}. SavemyIT did not send it.
                         </span>
                       )}
                     </div>
@@ -2278,14 +2545,16 @@ export default function SavemyITApp() {
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-ui-border pb-3">
                       <div>
                         <h3 className="text-sm font-bold uppercase tracking-wider">Tailored Cover Letter</h3>
-                        <p className="text-xs text-muted mt-0.5">Edit and customize your submission draft. Saving recalculates the content hash.</p>
+                        <p className="text-xs text-muted mt-0.5">Replace every bracketed placeholder with your own accurate details. Saving a change cancels any earlier approval.</p>
                       </div>
                       <span className={`text-xs px-2.5 py-1 rounded-full font-medium self-start sm:self-auto ${selectedApp.is_approved ? "bg-accent-soft text-accent-text border border-accent/30" : "bg-surface-inset text-muted"}`}>
-                        {selectedApp.is_approved ? "Cryptographically Approved" : "Draft Status"}
+                        {applicationStatusLabel(selectedApp)}
                       </span>
                     </div>
                     <textarea
                       rows={12}
+                      aria-label="Cover letter"
+                      readOnly={selectedApp.status === "Submitted"}
                       value={selectedApp.cover_letter}
                       onChange={(e) => setSelectedApp({ ...selectedApp, cover_letter: e.target.value })}
                       className={`w-full p-4 border rounded-lg text-sm font-mono leading-relaxed focus:outline-none focus:ring-2 focus:ring-accent ${theme === "dark" ? "bg-canvas border-ui-border text-foreground" : "bg-surface border-ui-border text-foreground"}`}
@@ -2296,18 +2565,32 @@ export default function SavemyITApp() {
                         Hash: {selectedApp.content_hash ? `${selectedApp.content_hash.slice(0, 16)}...` : "Uncalculated"}
                       </span>
                       <button
-                        onClick={async () => {
-                          const updated = await updateApplication(selectedApp.id, { cover_letter: selectedApp.cover_letter });
-                          setSelectedApp(updated);
-                          const refreshedApps = await fetchApplications();
-                          setApplications(refreshedApps);
-                          showToast("Draft saved and new cryptographic hash computed.");
-                        }}
-                        className="w-full sm:w-auto bg-accent text-on-accent text-xs px-5 py-2.5 rounded-lg font-medium hover:bg-accent-hover transition shadow-sm"
+                        type="button"
+                        onClick={() => void handleSaveApplication(selectedApp)}
+                        disabled={appSaving || selectedApp.status === "Submitted"}
+                        className="w-full sm:w-auto bg-accent disabled:opacity-60 text-on-accent text-xs px-5 py-2.5 rounded-lg font-medium hover:bg-accent-hover transition shadow-sm"
                       >
-                        Save Changes
+                        {appSaving ? "Saving…" : "Save Changes"}
                       </button>
                     </div>
+                    {(selectedApp.answers || []).length > 0 && (
+                      <div className="space-y-3 border-t border-ui-border pt-4">
+                        <h3 className="text-sm font-bold uppercase tracking-wider">Application Questions</h3>
+                        {(selectedApp.answers || []).map((answer, index) => (
+                          <label key={`${index}-${answer.question}`} className="block text-xs">
+                            <span className="font-semibold block mb-1">{answer.question}</span>
+                            <textarea
+                              rows={4}
+                              value={answer.answer}
+                              readOnly={selectedApp.status === "Submitted"}
+                              onChange={(e) => updateSelectedAnswer(index, e.target.value)}
+                              className="w-full p-3 border border-ui-border rounded-lg text-sm bg-surface leading-relaxed focus:outline-none focus:ring-2 focus:ring-accent"
+                            />
+                          </label>
+                        ))}
+                        <p className="text-[11px] text-muted">Answers are saved with the &quot;Save Changes&quot; button above and are covered by your approval.</p>
+                      </div>
+                    )}
                   </div>
                 </>
               ) : (
@@ -2330,7 +2613,7 @@ export default function SavemyITApp() {
                       <Briefcase className="mx-auto text-muted" size={36} />
                       <h3 className="text-base font-bold">No Applications Created Yet</h3>
                       <p className="text-xs text-muted max-w-md mx-auto leading-relaxed">
-                        Find a relevant internship or industrial training opportunity in the Opportunity Finder, click &quot;Inspect &amp; Auto-Fill&quot;, and your application draft will appear here.
+                        Find a relevant internship or industrial training opportunity in the Opportunity Finder, click &quot;Inspect &amp; Prepare&quot;, and your application draft will appear here.
                       </p>
                       <button
                         onClick={() => setActiveTab("opportunities")}
@@ -2352,7 +2635,7 @@ export default function SavemyITApp() {
                                 {app.organization}
                               </span>
                               <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${app.status === "Submitted" ? "bg-success-soft text-success" : app.is_approved ? "bg-accent-soft text-accent-text" : "bg-surface-inset text-muted"}`}>
-                                {app.status === "Submitted" ? "Submitted" : app.is_approved ? "Approved" : "Draft"}
+                                {app.status === "Submitted" ? "Submitted by you" : app.is_approved ? "Approved" : "Draft"}
                               </span>
                             </div>
                             <h3 className="font-bold text-base line-clamp-1">{app.opportunity_title}</h3>
@@ -2393,40 +2676,35 @@ export default function SavemyITApp() {
 
       {/* ── Skill Add/Edit Modal ───────────────────────────────────────────── */}
       {showSkillModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--overlay)] backdrop-blur-sm">
-          <div className={`w-full max-w-lg rounded-2xl border shadow-xl p-6 space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold">{editingSkill ? "Edit Skill" : "Add Skill or Competency"}</h2>
-              <button onClick={() => setShowSkillModal(false)} className="text-muted hover:text-foreground text-xl leading-none">&times;</button>
-            </div>
+        <Modal title={editingSkill ? "Edit Skill" : "Add Skill or Competency"} onClose={() => setShowSkillModal(false)}>
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
-                <label className="text-xs font-semibold text-muted block mb-1">Skill / Competency Name *</label>
-                <input type="text" value={skillForm.name} onChange={e => setSkillForm(f => ({...f, name: e.target.value}))} placeholder="e.g. Python, Financial Modeling, Teamwork" className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`} />
+                <label htmlFor="skill-name" className="text-xs font-semibold text-muted block mb-1">Skill / Competency Name *</label>
+                <input id="skill-name" type="text" value={skillForm.name} onChange={e => setSkillForm(f => ({...f, name: e.target.value}))} placeholder="e.g. Python, Financial Modeling, Teamwork" className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`} />
               </div>
               <div>
-                <label className="text-xs font-semibold text-muted block mb-1">Category</label>
-                <select value={skillForm.category} onChange={e => setSkillForm(f => ({...f, category: e.target.value}))} className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`}>
+                <label htmlFor="skill-category" className="text-xs font-semibold text-muted block mb-1">Category</label>
+                <select id="skill-category" value={skillForm.category} onChange={e => setSkillForm(f => ({...f, category: e.target.value}))} className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`}>
                   {["Technical","Digital","Professional","Soft","Industry-specific","Languages","Other"].map(c => <option key={c}>{c}</option>)}
                 </select>
               </div>
               <div>
-                <label className="text-xs font-semibold text-muted block mb-1">Proficiency Level</label>
-                <select value={skillForm.proficiency} onChange={e => setSkillForm(f => ({...f, proficiency: e.target.value}))} className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`}>
+                <label htmlFor="skill-proficiency" className="text-xs font-semibold text-muted block mb-1">Proficiency Level</label>
+                <select id="skill-proficiency" value={skillForm.proficiency} onChange={e => setSkillForm(f => ({...f, proficiency: e.target.value}))} className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`}>
                   {["Beginner","Intermediate","Advanced","Expert"].map(p => <option key={p}>{p}</option>)}
                 </select>
               </div>
               <div>
-                <label className="text-xs font-semibold text-muted block mb-1">Years of Experience (optional)</label>
-                <input type="number" min="0" max="50" step="0.5" value={skillForm.years_of_experience} onChange={e => setSkillForm(f => ({...f, years_of_experience: e.target.value}))} placeholder="e.g. 2" className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`} />
+                <label htmlFor="skill-years" className="text-xs font-semibold text-muted block mb-1">Years of Experience (optional)</label>
+                <input id="skill-years" type="number" min="0" max="50" step="0.5" value={skillForm.years_of_experience} onChange={e => setSkillForm(f => ({...f, years_of_experience: e.target.value}))} placeholder="e.g. 2" className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`} />
               </div>
               <div className="flex items-center gap-2 pt-5">
                 <input type="checkbox" id="isCore" checked={skillForm.is_core} onChange={e => setSkillForm(f => ({...f, is_core: e.target.checked}))} className="rounded border-ui-border text-accent-text" />
                 <label htmlFor="isCore" className="text-xs font-semibold text-muted">Mark as Core Competency</label>
               </div>
               <div className="col-span-2">
-                <label className="text-xs font-semibold text-muted block mb-1">Practical Context / Description (optional)</label>
-                <textarea value={skillForm.context_description} onChange={e => setSkillForm(f => ({...f, context_description: e.target.value}))} placeholder="Briefly describe how you use this skill or where you gained it" rows={2} className={`w-full px-3 py-2 border rounded-lg text-sm resize-none ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`} />
+                <label htmlFor="skill-context" className="text-xs font-semibold text-muted block mb-1">Practical Context / Description (optional)</label>
+                <textarea id="skill-context" value={skillForm.context_description} onChange={e => setSkillForm(f => ({...f, context_description: e.target.value}))} placeholder="Briefly describe how you use this skill or where you gained it" rows={2} className={`w-full px-3 py-2 border rounded-lg text-sm resize-none ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`} />
               </div>
             </div>
             <div className={`text-xs p-2.5 rounded-lg border ${theme === "dark" ? "bg-canvas border-ui-border text-muted" : "bg-surface-inset border-ui-border text-muted"}`}>
@@ -2438,48 +2716,43 @@ export default function SavemyITApp() {
               </button>
               <button onClick={() => setShowSkillModal(false)} className={`px-5 py-2.5 rounded-lg text-sm font-semibold border transition ${theme === "dark" ? "border-ui-border text-muted hover:bg-surface-inset" : "border-ui-border text-muted hover:bg-surface-inset"}`}>Cancel</button>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
 
       {/* ── Context Field Modal (phone, availability, etc.) ───────────────── */}
       {showContextModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--overlay)] backdrop-blur-sm">
-          <div className={`w-full max-w-sm rounded-2xl border shadow-xl p-6 space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold">Add {contextModalLabel}</h2>
-              <button onClick={() => setShowContextModal(false)} className="text-muted hover:text-foreground text-xl leading-none">&times;</button>
-            </div>
+        <Modal
+          title={`Add ${contextModalType === "availability" ? "availability start date" : contextModalLabel}`}
+          onClose={() => setShowContextModal(false)}
+          maxWidthClass="max-w-sm"
+        >
             <p className="text-xs text-muted">This information will be saved to your Professional Identity and used to improve your application readiness.</p>
             {contextModalType === "education" ? (
               <p className="text-xs text-accent-text font-medium">To add an academic record, go to Professional Identity &rarr; Academic Information section.</p>
             ) : (
-              <input type={contextModalType === "availability" ? "date" : "text"} value={contextFieldValue} onChange={e => setContextFieldValue(e.target.value)} placeholder={contextModalLabel} className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`} />
+              <input aria-label={contextModalType === "availability" ? "Availability start date" : contextModalLabel} type={contextModalType === "availability" ? "date" : "text"} value={contextFieldValue} onChange={e => setContextFieldValue(e.target.value)} placeholder={contextModalLabel} className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border text-on-accent" : "bg-surface-inset border-ui-border"}`} />
             )}
             <div className="flex gap-3">
               <button onClick={handleSaveContextField} className="flex-1 bg-accent text-on-accent py-2 rounded-lg text-sm font-semibold hover:bg-accent-hover transition">Save &amp; Refresh Assessment</button>
               <button onClick={() => setShowContextModal(false)} className={`px-4 py-2 rounded-lg text-sm font-semibold border transition ${theme === "dark" ? "border-ui-border text-muted" : "border-ui-border text-muted"}`}>Cancel</button>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
 
       {/* Social Profile Add Modal */}
       {showSocialModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--overlay)] backdrop-blur-sm">
-          <div className={`w-full max-w-md rounded-2xl shadow-2xl border ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"} p-6 space-y-5`}>
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold">Link a Professional Profile</h3>
-                <p className="text-xs text-muted mt-0.5">SavemyIT will request your permission before analysing any profile.</p>
-              </div>
-              <button onClick={() => setShowSocialModal(false)} className="text-muted hover:text-foreground p-1.5 rounded-lg transition"><X size={18} /></button>
-            </div>
+        <Modal
+          title="Link a Professional Profile"
+          description="SavemyIT will request your permission before analysing any profile."
+          onClose={() => setShowSocialModal(false)}
+          maxWidthClass="max-w-md"
+        >
 
             <div className="space-y-4">
               <div>
-                <label className="text-xs font-semibold text-muted mb-1 block">Platform</label>
+                <label htmlFor="social-platform" className="text-xs font-semibold text-muted mb-1 block">Platform</label>
                 <select
+                  id="social-platform"
                   value={socialForm.platform}
                   onChange={e => setSocialForm(f => ({ ...f, platform: e.target.value }))}
                   className={`w-full px-3 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
@@ -2489,8 +2762,9 @@ export default function SavemyITApp() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-muted mb-1 block">Profile URL *</label>
+                <label htmlFor="social-url" className="text-xs font-semibold text-muted mb-1 block">Profile URL *</label>
                 <input
+                  id="social-url"
                   type="url"
                   value={socialForm.url}
                   onChange={e => setSocialForm(f => ({ ...f, url: e.target.value }))}
@@ -2500,8 +2774,9 @@ export default function SavemyITApp() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-muted mb-1 block">Username (optional)</label>
+                <label htmlFor="social-username" className="text-xs font-semibold text-muted mb-1 block">Username (optional)</label>
                 <input
+                  id="social-username"
                   type="text"
                   value={socialForm.username}
                   onChange={e => setSocialForm(f => ({ ...f, username: e.target.value }))}
@@ -2531,8 +2806,7 @@ export default function SavemyITApp() {
                 {socialSaving ? "Saving..." : "Add Profile Link"}
               </button>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

@@ -12,6 +12,30 @@ from app.core.auth import get_current_user
 
 router = APIRouter()
 
+SKILL_CATEGORIES = {"Technical", "Digital", "Professional", "Soft", "Industry-specific", "Languages", "Other"}
+SKILL_PROFICIENCIES = {"Beginner", "Intermediate", "Advanced", "Expert"}
+# "verified" is deliberately absent: SavemyIT has no independent verification flow.
+CLIENT_SKILL_PROVENANCE = {"self_reported", "evidence_uploaded", "pending_confirmation", "rejected"}
+
+
+def _validate_skill_fields(db: Session, user_id: str, payload) -> str | None:
+    """Validate enumerations and evidence ownership; returns the owned evidence document name."""
+    if payload.category is not None and payload.category not in SKILL_CATEGORIES:
+        raise HTTPException(status_code=422, detail=f"Unknown skill category '{payload.category}'.")
+    if payload.proficiency is not None and payload.proficiency not in SKILL_PROFICIENCIES:
+        raise HTTPException(status_code=422, detail=f"Unknown proficiency level '{payload.proficiency}'.")
+    if payload.years_of_experience is not None and not 0 <= payload.years_of_experience <= 60:
+        raise HTTPException(status_code=422, detail="Years of experience must be between 0 and 60.")
+    if payload.name is not None and len(payload.name) > 120:
+        raise HTTPException(status_code=422, detail="Skill name is too long.")
+    if payload.supporting_evidence_doc_id:
+        doc = repo.get_document_by_id(db, payload.supporting_evidence_doc_id, user_id)
+        if not doc:
+            raise HTTPException(status_code=422, detail="Supporting evidence must be a document in your own vault.")
+        return doc.original_filename
+    return None
+
+
 @router.get("", response_model=FullProfile)
 def get_profile(
     current_user: DBUser = Depends(get_current_user),
@@ -58,6 +82,7 @@ def add_skill(
     cleaned_name = skill_in.name.strip()
     if not cleaned_name:
         raise HTTPException(status_code=400, detail="Skill name cannot be empty.")
+    evidence_name = _validate_skill_fields(db, current_user.id, skill_in)
 
     # Check for existing skill with same name (case-insensitive) to prevent duplicates
     records = list(profile.skill_records)
@@ -72,19 +97,22 @@ def add_skill(
                 rec.context_description = skill_in.context_description
             if skill_in.supporting_evidence_doc_id is not None:
                 rec.supporting_evidence_doc_id = skill_in.supporting_evidence_doc_id
-                rec.supporting_evidence_name = skill_in.supporting_evidence_name
+                rec.supporting_evidence_name = evidence_name
                 rec.provenance_status = "evidence_uploaded"
             if skill_in.is_core is not None:
                 rec.is_core = skill_in.is_core
             
-            repo.update_profile(db, current_user.id, ProfileUpdate(skill_records=records))
+            repo.update_profile(db, current_user.id, ProfileUpdate(skill_records=records), trusted=True)
             return rec
 
     new_id = f"skill_{uuid.uuid4().hex[:10]}"
-    prov = "evidence_uploaded" if skill_in.supporting_evidence_doc_id else skill_in.provenance_status or "self_reported"
-    # Never allow client to artificially claim 'verified' without backend verification check
-    if prov == "verified":
-        prov = "evidence_uploaded" if skill_in.supporting_evidence_doc_id else "self_reported"
+    # Never allow the client to claim 'verified'; evidence upload is the strongest client-side state.
+    if skill_in.supporting_evidence_doc_id:
+        prov = "evidence_uploaded"
+    elif skill_in.provenance_status in CLIENT_SKILL_PROVENANCE - {"evidence_uploaded"}:
+        prov = skill_in.provenance_status
+    else:
+        prov = "self_reported"
 
     new_skill = SkillRecord(
         id=new_id,
@@ -94,13 +122,13 @@ def add_skill(
         years_of_experience=skill_in.years_of_experience,
         context_description=skill_in.context_description,
         supporting_evidence_doc_id=skill_in.supporting_evidence_doc_id,
-        supporting_evidence_name=skill_in.supporting_evidence_name,
+        supporting_evidence_name=evidence_name,
         provenance_status=prov,
         is_core=skill_in.is_core,
         created_at=datetime.now(timezone.utc).isoformat()
     )
     records.append(new_skill)
-    repo.update_profile(db, current_user.id, ProfileUpdate(skill_records=records))
+    repo.update_profile(db, current_user.id, ProfileUpdate(skill_records=records), trusted=True)
     return new_skill
 
 @router.put("/skills/{skill_id}", response_model=SkillRecord)
@@ -120,6 +148,7 @@ def update_skill(
         raise HTTPException(status_code=404, detail="Skill not found.")
     
     current_record = records[target_idx]
+    evidence_name = _validate_skill_fields(db, current_user.id, skill_update)
     if skill_update.name is not None:
         cleaned = skill_update.name.strip()
         if cleaned:
@@ -133,19 +162,23 @@ def update_skill(
     if skill_update.context_description is not None:
         current_record.context_description = skill_update.context_description
     if skill_update.supporting_evidence_doc_id is not None:
-        current_record.supporting_evidence_doc_id = skill_update.supporting_evidence_doc_id
-        current_record.supporting_evidence_name = skill_update.supporting_evidence_name
-        current_record.provenance_status = "evidence_uploaded"
+        current_record.supporting_evidence_doc_id = skill_update.supporting_evidence_doc_id or None
+        current_record.supporting_evidence_name = evidence_name
+        current_record.provenance_status = "evidence_uploaded" if evidence_name else "self_reported"
     if skill_update.provenance_status is not None:
-        if skill_update.provenance_status == "verified" and not current_record.supporting_evidence_doc_id:
-            current_record.provenance_status = "self_reported"
-        else:
-            current_record.provenance_status = skill_update.provenance_status
+        requested = skill_update.provenance_status
+        if requested not in CLIENT_SKILL_PROVENANCE:
+            raise HTTPException(status_code=422, detail="Provenance can only be self_reported, evidence_uploaded, pending_confirmation or rejected.")
+        if requested == "evidence_uploaded" and not current_record.supporting_evidence_doc_id:
+            requested = "self_reported"
+        if current_record.supporting_evidence_doc_id and requested == "self_reported":
+            requested = "evidence_uploaded"
+        current_record.provenance_status = requested
     if skill_update.is_core is not None:
         current_record.is_core = skill_update.is_core
 
     records[target_idx] = current_record
-    repo.update_profile(db, current_user.id, ProfileUpdate(skill_records=records))
+    repo.update_profile(db, current_user.id, ProfileUpdate(skill_records=records), trusted=True)
     return current_record
 
 @router.delete("/skills/{skill_id}")
@@ -166,7 +199,7 @@ def delete_skill(
     # Also clean up from legacy string skills if present
     remaining_strings = [s for s in profile.skills if s.strip().lower() != target.name.strip().lower()]
     
-    repo.update_profile(db, current_user.id, ProfileUpdate(skill_records=remaining_records, skills=remaining_strings))
+    repo.update_profile(db, current_user.id, ProfileUpdate(skill_records=remaining_records, skills=remaining_strings), trusted=True)
     return {"status": "success", "message": f"Skill '{target.name}' deleted successfully."}
 
 
@@ -181,7 +214,7 @@ def _get_social_profiles(profile: FullProfile) -> list[SocialProfileLink]:
     return list(profile.social_profiles)
 
 def _save_social_profiles(db, user_id: str, records: list[SocialProfileLink]):
-    repo.update_profile(db, user_id, ProfileUpdate(social_profiles=records))
+    repo.update_profile(db, user_id, ProfileUpdate(social_profiles=records), trusted=True)
 
 @router.get("/social-profiles", response_model=list[SocialProfileLink])
 def list_social_profiles(
@@ -201,9 +234,8 @@ def add_social_profile(
     db: Session = Depends(get_db)
 ):
     """Add a new social/professional profile link. State starts as 'link_added'; analysis requires separate consent."""
-    if not payload.url.startswith("http"):
-        raise HTTPException(status_code=422, detail="URL must start with http:// or https://")
-
+    if payload.platform not in SUPPORTED_PLATFORMS:
+        raise HTTPException(status_code=422, detail=f"Unsupported platform '{payload.platform}'.")
     profile = repo.get_full_profile(db, current_user.id)
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found.")
@@ -213,7 +245,7 @@ def add_social_profile(
     new_link = SocialProfileLink(
         id=f"sp_{uuid.uuid4().hex[:12]}",
         platform=payload.platform,
-        url=payload.url.strip(),
+        url=payload.url,
         username=payload.username,
         display_label=payload.display_label,
         connection_state="link_added",
@@ -246,7 +278,7 @@ def update_social_profile(
 
     link = records[idx]
     if payload.url is not None:
-        link.url = payload.url.strip()
+        link.url = payload.url
     if payload.username is not None:
         link.username = payload.username
     if payload.display_label is not None:

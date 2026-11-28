@@ -1,11 +1,10 @@
-from typing import Any
 from app.models.schemas import FullProfile, Opportunity, FormPrepResult, ApplicationFormField
 
 class FormPreparationService:
     @staticmethod
     def prepare_application_form(profile: FullProfile, opportunity: Opportunity) -> FormPrepResult:
         """
-        Maps user's verified and saved professional identity directly into standard
+        Maps the user's saved professional identity into standard
         internship application form fields with strict provenance tracking.
         Never fabricates values. Clearly identifies missing fields.
         """
@@ -29,7 +28,10 @@ class FormPreparationService:
         add_field("phone", "Telephone / WhatsApp", profile.phone or profile.whatsapp_number, "Contact Details")
         add_field("nationality", "Nationality", profile.nationality, "Identity Information")
         add_field("state_of_origin", "State of Origin", profile.state_of_origin, "Identity Information", required=False)
-        add_field("location", "Current Residence City & Country", f"{profile.city or ''}, {profile.country or ''}".strip(", "), "Residential Info")
+        residence = ", ".join(
+            part for part in (profile.city, profile.state_of_residence or profile.region, profile.country) if part
+        )
+        add_field("location", "Current Residence City & Country", residence, "Residential Info")
 
         # Academic credentials mapping
         add_field("institution", "Tertiary Institution / University", edu.institution if edu else None, "Academic Qualifications")
@@ -43,7 +45,7 @@ class FormPreparationService:
         # Technical & Career mapping
         all_skill_names = profile.get_skill_names()
         skills_str = ", ".join(all_skill_names) if all_skill_names else ""
-        add_field("skills", "Core Skills & Competencies", skills_str, "Verified Skills")
+        add_field("skills", "Core Skills & Competencies", skills_str, "Profile Skills (self-reported unless evidence attached)")
 
         # Links mapping
         gh = next((l.url for l in profile.links if "github" in l.platform.lower()), None)

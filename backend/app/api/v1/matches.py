@@ -1,41 +1,15 @@
-import json
 from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.orm import Session
 from app.models.db_models import get_db, DBUser
-from app.models.schemas import MatchResult, Opportunity
+from app.models.schemas import MatchResult
+from app.services.opportunity_mapping import opportunity_to_schema
 from app.repositories.database import repo
 from app.services.matching import MatchingEngine
 from app.core.auth import get_current_user
 
 router = APIRouter()
 
-def _to_opp_schema(opp) -> Opportunity:
-    return Opportunity(
-        id=opp.id,
-        title=opp.title,
-        organization=opp.organization,
-        department=opp.department,
-        location=opp.location,
-        country=opp.country or "Not specified by source",
-        is_remote=opp.is_remote,
-        industry=opp.industry,
-        category=opp.category or "Opportunity",
-        employment_type=opp.employment_type,
-        duration=opp.duration,
-        compensation=opp.compensation,
-        publication_date=opp.publication_date,
-        deadline=opp.deadline,
-        url=opp.url,
-        description=opp.description,
-        requirements=json.loads(opp.requirements_data or "[]"),
-        preferred_skills=json.loads(opp.preferred_skills_data or "[]"),
-        eligible_levels=json.loads(opp.eligible_levels_data or "[]"),
-        source=opp.source,
-        source_type=opp.source_type or "External job board",
-        verified=opp.verified,
-        status=opp.status,
-        created_at=opp.created_at
-    )
+_to_opp_schema = opportunity_to_schema
 
 @router.get("/{opportunity_id}", response_model=MatchResult)
 def get_opportunity_match(

@@ -1,8 +1,9 @@
+import asyncio
 import hashlib
-import json
 import calendar
+import time
 from datetime import datetime, timezone, timedelta
-from typing import Any
+from typing import Any, Awaitable, Callable
 import logging
 import httpx
 import os
@@ -39,8 +40,82 @@ def calculate_four_month_cutoff(ref_date: datetime) -> datetime:
     day = min(day, max_days)
     return datetime(year, month, day, 0, 0, 0, tzinfo=LAGOS_TZ)
 
-# Opportunity records are retrieved from live employer and job-board sources only.
-NIGERIA_AND_GLOBAL_FEEDS: list[dict[str, Any]] = []
+ARBEITNOW_URL = "https://www.arbeitnow.com/api/job-board-api"
+SOURCE_TIMEOUT = httpx.Timeout(8.0, connect=4.0)
+# Live sources are re-read at most this often; the employer pages change daily at most,
+# and re-scraping on every page view is slow and impolite to the source sites.
+SOURCE_CACHE_SECONDS = int(os.getenv("OPPORTUNITY_SOURCE_CACHE_SECONDS", "900"))
+
+_source_cache: dict[str, tuple[float, Any]] = {}
+_source_locks: dict[tuple[int, str], asyncio.Lock] = {}
+
+
+def clear_source_cache() -> None:
+    _source_cache.clear()
+    _source_locks.clear()
+
+
+async def _cached(name: str, loader: Callable[[], Awaitable[Any]]) -> Any:
+    """Return a fresh cached value or load it once, even under concurrent requests."""
+    entry = _source_cache.get(name)
+    if entry and entry[0] > time.monotonic():
+        return entry[1]
+    loop_key = (id(asyncio.get_running_loop()), name)
+    lock = _source_locks.setdefault(loop_key, asyncio.Lock())
+    async with lock:
+        entry = _source_cache.get(name)
+        if entry and entry[0] > time.monotonic():
+            return entry[1]
+        value = await loader()
+        if value is not None and SOURCE_CACHE_SECONDS > 0:
+            _source_cache[name] = (time.monotonic() + SOURCE_CACHE_SECONDS, value)
+        return value
+
+
+async def _load_employer_records() -> list[dict[str, Any]]:
+    """Read every employer adapter independently; one outage never hides the others."""
+    records: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(timeout=SOURCE_TIMEOUT) as client:
+        loaders = [
+            ("chevron", lambda: fetch_chevron_listings(client, include_closed=True, limit=30)),
+            ("evergreen", lambda: fetch_evergreen_employer_pages(client)),
+        ]
+        if os.getenv("BRAVE_SEARCH_API_KEY"):
+            loaders.append(("brave", lambda: fetch_brave_verified_listings(client, include_closed=True, limit=20)))
+        for name, load in loaders:
+            try:
+                records.extend(await load())
+            except Exception as exc:  # adapters already degrade; this is a last guard per source
+                logger.warning("Opportunity source %s unavailable: %s", name, type(exc).__name__)
+    return records
+
+
+async def _load_arbeitnow_items() -> list[dict[str, Any]] | None:
+    try:
+        async with httpx.AsyncClient(timeout=SOURCE_TIMEOUT) as client:
+            resp = await client.get(ARBEITNOW_URL)
+        if resp.status_code != 200:
+            logger.warning("Arbeitnow returned HTTP %s", resp.status_code)
+            return None
+        data = resp.json().get("data", [])
+        return data if isinstance(data, list) else None
+    except Exception as exc:
+        logger.warning("Live Arbeitnow provider unavailable: %s", type(exc).__name__)
+        return None
+
+def _with_current_availability(record: dict[str, Any], today_iso: str) -> dict[str, Any]:
+    """Re-derive "closed" from the source deadline so cached records never outlive it."""
+    deadline = str(record.get("deadline") or "")
+    metadata = record.get("discovery_metadata") or {}
+    if (
+        len(deadline) >= 10
+        and deadline[:4].isdigit()
+        and deadline[:10] < today_iso
+        and metadata.get("availability_status") == "open"
+    ):
+        return {**record, "discovery_metadata": {**metadata, "availability_status": "closed"}}
+    return record
+
 
 class OpportunityDiscoveryService:
     @staticmethod
@@ -95,172 +170,166 @@ class OpportunityDiscoveryService:
         )
 
         if limit > 0:
-            try:
-                async with httpx.AsyncClient(timeout=4.0) as client:
-                    employer_records = await fetch_chevron_listings(
-                        client, include_closed=include_closed, limit=min(limit, 30)
-                    )
-                    employer_records.extend(await fetch_evergreen_employer_pages(client))
-                    if os.getenv("BRAVE_SEARCH_API_KEY"):
-                        employer_records.extend(await fetch_brave_verified_listings(
-                            client, include_closed=include_closed, limit=min(limit, 20)
-                        ))
-                    for employer_record in employer_records:
-                        metadata = employer_record.get("discovery_metadata") or {}
-                        availability = metadata.get("availability_status", "unverified")
-                        if availability == "closed" and not include_closed:
+            employer_records = await _cached("employer", _load_employer_records) or []
+            arbeitnow_items = await _cached("arbeitnow", _load_arbeitnow_items) if include_unverified else None
+            today_iso = now_lagos.date().isoformat()
+            for cached_record in employer_records:
+                employer_record = _with_current_availability(cached_record, today_iso)
+                metadata = employer_record.get("discovery_metadata") or {}
+                availability = metadata.get("availability_status", "unverified")
+                if availability == "closed" and not include_closed:
+                    continue
+                if strict_recency and not employer_record.get("publication_date") and not availability.startswith("evergreen_"):
+                    continue
+                searchable = " ".join(
+                    str(employer_record.get(field) or "")
+                    for field in ("title", "organization", "location", "industry", "description")
+                ).lower()
+                if q and q not in searchable:
+                    continue
+                if loc and loc not in str(employer_record.get("location", "")).lower():
+                    continue
+                if ind and ind not in {"all disciplines", "all"} and ind not in searchable:
+                    continue
+                if cat and cat not in {"all categories", "all"} and cat not in str(employer_record.get("category", "")).lower():
+                    continue
+                if src_type_filter and src_type_filter not in str(employer_record.get("source_type", "")).lower():
+                    continue
+                keys = dedup_keys(employer_record)
+                if keys and not any(key in seen_keys for key in keys):
+                    seen_keys.update(keys)
+                    results.append(employer_record)
+
+            if arbeitnow_items is not None:
+                data = arbeitnow_items
+                logger.info(f"Arbeitnow live feed: {len(data)} raw listings retrieved")
+                accepted = 0
+                for item in data:
+                    try:
+                        # External-board listings remain optional because
+                        # eligibility and employer availability are not
+                        # independently verified by the provider response.
+                        if not include_unverified:
                             continue
-                        if strict_recency and not employer_record.get("publication_date") and not availability.startswith("evergreen_"):
+                        title = str(item.get("title") or "").strip()
+                        organization = str(item.get("company_name") or "").strip()
+                        description = str(item.get("description") or "")
+                        tags = item.get("tags") or []
+                        item_location = str(item.get("location") or "").strip()
+                        url = str(item.get("url") or "").strip()
+                        text = f"{title} {description} {' '.join(map(str, tags))}".lower()
+                        job_types = item.get("job_types") or []
+                        publication_date = None
+                        created_at = item.get("created_at")
+                        if created_at is not None:
+                            try:
+                                published = datetime.fromtimestamp(
+                                    float(created_at), timezone.utc
+                                ).astimezone(LAGOS_TZ)
+                                publication_date = published.strftime("%Y-%m-%d")
+                            except (OverflowError, OSError, TypeError, ValueError):
+                                logger.debug("Ignoring invalid source publication timestamp")
+
+                        slug = str(item.get("slug") or "").strip()
+                        if (
+                            not title
+                            or not organization
+                            or not slug
+                            or not url.startswith(("https://", "http://"))
+                        ):
                             continue
-                        searchable = " ".join(
-                            str(employer_record.get(field) or "")
-                            for field in ("title", "organization", "location", "industry", "description")
-                        ).lower()
-                        if q and q not in searchable:
+
+                        internship_signal = any(
+                            phrase in text
+                            for phrase in ("intern", "siwes", "industrial training", "placement")
+                        )
+                        if undergraduate_only:
+                            if not internship_signal:
+                                continue
+                            if "graduate trainee" in text and "intern" not in text:
+                                continue
+
+                        if strict_recency and (
+                            not publication_date
+                            or datetime.strptime(publication_date, "%Y-%m-%d").replace(tzinfo=LAGOS_TZ)
+                            < four_month_cutoff
+                        ):
                             continue
-                        if loc and loc not in str(employer_record.get("location", "")).lower():
+                        if q and q not in text:
                             continue
-                        if ind and ind not in {"all disciplines", "all"} and ind not in searchable:
+                        if loc and loc not in item_location.lower() and not item.get("remote", False):
                             continue
-                        if cat and cat not in {"all categories", "all"} and cat not in str(employer_record.get("category", "")).lower():
+                        if ind and ind not in ("all disciplines", "all") and ind not in text:
                             continue
-                        if src_type_filter and src_type_filter not in str(employer_record.get("source_type", "")).lower():
+
+                        category_name = (
+                            "SIWES / Industrial Training"
+                            if "siwes" in text or "industrial training" in text
+                            else "Internship" if internship_signal
+                            else "Opportunity"
+                        )
+                        ext_opp = {
+                            "id": f"arb_{slug}" if len(slug) <= 32 else f"arb_{slug[:20]}_{hashlib.sha256(slug.encode('utf-8')).hexdigest()[:10]}",
+                            "title": title,
+                            "organization": organization,
+                            "department": None,
+                            "location": item_location or ("Remote" if item.get("remote") else "Not specified by source"),
+                            "country": "Not specified by source",
+                            "is_remote": item.get("remote", False),
+                            "industry": "Not specified by source",
+                            "category": category_name,
+                            "employment_type": ", ".join(map(str, job_types)) or (
+                                "Internship" if internship_signal else "Not specified by source"
+                            ),
+                            "eligible_levels": [],
+                            "duration": None,
+                            "compensation": None,
+                            "publication_date": publication_date,
+                            "deadline": "Not provided by source",
+                            "url": url,
+                            "description": description[:5000],
+                            "requirements": [],
+                            "preferred_skills": [],
+                            "source": "Arbeitnow",
+                            "source_type": "External job board",
+                            "verified": False,
+                            "is_recent": bool(
+                                publication_date
+                                and datetime.strptime(publication_date, "%Y-%m-%d").replace(tzinfo=LAGOS_TZ)
+                                >= four_month_cutoff
+                            ),
+                            "recency_status": (
+                                "Publication date within four months"
+                                if publication_date
+                                else "Publication date not provided by source"
+                            ),
+                            "discovery_metadata": {
+                                "availability_status": "unverified",
+                                "verification_status": "Retrieved from external API; not independently verified",
+                                "source_id": f"arbeitnow:{slug}",
+                                "original_post_url": url,
+                            }
+                        }
+                        if (
+                            cat
+                            and cat not in ("all categories", "all")
+                            and cat not in ext_opp["category"].lower()
+                            and cat not in text
+                        ):
                             continue
-                        keys = dedup_keys(employer_record)
+                        if src_type_filter and src_type_filter not in ext_opp["source_type"].lower():
+                            continue
+                        keys = dedup_keys(ext_opp)
                         if keys and not any(key in seen_keys for key in keys):
                             seen_keys.update(keys)
-                            results.append(employer_record)
-
-                    resp = await client.get("https://www.arbeitnow.com/api/job-board-api") if include_unverified else None
-                    if resp is not None and resp.status_code == 200:
-                        data = resp.json().get("data", [])
-                        logger.info(f"Arbeitnow live feed: {len(data)} raw listings retrieved")
-                        accepted = 0
-                        for item in data:
-                            try:
-                                # External-board listings remain optional because
-                                # eligibility and employer availability are not
-                                # independently verified by the provider response.
-                                if not include_unverified:
-                                    continue
-                                title = str(item.get("title") or "").strip()
-                                organization = str(item.get("company_name") or "").strip()
-                                description = str(item.get("description") or "")
-                                tags = item.get("tags") or []
-                                item_location = str(item.get("location") or "").strip()
-                                url = str(item.get("url") or "").strip()
-                                text = f"{title} {description} {' '.join(map(str, tags))}".lower()
-                                job_types = item.get("job_types") or []
-                                publication_date = None
-                                created_at = item.get("created_at")
-                                if created_at is not None:
-                                    try:
-                                        published = datetime.fromtimestamp(
-                                            float(created_at), timezone.utc
-                                        ).astimezone(LAGOS_TZ)
-                                        publication_date = published.strftime("%Y-%m-%d")
-                                    except (OverflowError, OSError, TypeError, ValueError):
-                                        logger.debug("Ignoring invalid source publication timestamp")
-
-                                slug = str(item.get("slug") or "").strip()
-                                if (
-                                    not title
-                                    or not organization
-                                    or not slug
-                                    or not url.startswith(("https://", "http://"))
-                                ):
-                                    continue
-
-                                internship_signal = any(
-                                    phrase in text
-                                    for phrase in ("intern", "siwes", "industrial training", "placement")
-                                )
-                                if undergraduate_only:
-                                    if not internship_signal:
-                                        continue
-                                    if "graduate trainee" in text and "intern" not in text:
-                                        continue
-
-                                if strict_recency and (
-                                    not publication_date
-                                    or datetime.strptime(publication_date, "%Y-%m-%d").replace(tzinfo=LAGOS_TZ)
-                                    < four_month_cutoff
-                                ):
-                                    continue
-                                if q and q not in text:
-                                    continue
-                                if loc and loc not in item_location.lower() and not item.get("remote", False):
-                                    continue
-                                if ind and ind not in ("all disciplines", "all") and ind not in text:
-                                    continue
-
-                                category_name = (
-                                    "SIWES / Industrial Training"
-                                    if "siwes" in text or "industrial training" in text
-                                    else "Internship" if internship_signal
-                                    else "Opportunity"
-                                )
-                                ext_opp = {
-                                    "id": f"arb_{slug}" if len(slug) <= 32 else f"arb_{slug[:20]}_{hashlib.sha256(slug.encode('utf-8')).hexdigest()[:10]}",
-                                    "title": title,
-                                    "organization": organization,
-                                    "department": None,
-                                    "location": item_location or ("Remote" if item.get("remote") else "Not specified by source"),
-                                    "country": "Not specified by source",
-                                    "is_remote": item.get("remote", False),
-                                    "industry": "Not specified by source",
-                                    "category": category_name,
-                                    "employment_type": ", ".join(map(str, job_types)) or (
-                                        "Internship" if internship_signal else "Not specified by source"
-                                    ),
-                                    "eligible_levels": [],
-                                    "duration": None,
-                                    "compensation": None,
-                                    "publication_date": publication_date,
-                                    "deadline": "Not provided by source",
-                                    "url": url,
-                                    "description": description[:5000],
-                                    "requirements": [],
-                                    "preferred_skills": [],
-                                    "source": "Arbeitnow",
-                                    "source_type": "External job board",
-                                    "verified": False,
-                                    "is_recent": bool(
-                                        publication_date
-                                        and datetime.strptime(publication_date, "%Y-%m-%d").replace(tzinfo=LAGOS_TZ)
-                                        >= four_month_cutoff
-                                    ),
-                                    "recency_status": (
-                                        "Publication date within four months"
-                                        if publication_date
-                                        else "Publication date not provided by source"
-                                    ),
-                                    "discovery_metadata": {
-                                        "verification_status": "Retrieved from external API; not independently verified"
-                                    }
-                                }
-                                if (
-                                    cat
-                                    and cat not in ("all categories", "all")
-                                    and cat not in ext_opp["category"].lower()
-                                    and cat not in text
-                                ):
-                                    continue
-                                if src_type_filter and src_type_filter not in ext_opp["source_type"].lower():
-                                    continue
-                                keys = dedup_keys(ext_opp)
-                                if keys and not any(key in seen_keys for key in keys):
-                                    seen_keys.update(keys)
-                                    results.append(ext_opp)
-                                    accepted += 1
-                                if len(results) >= limit:
-                                    break
-                            except Exception as item_err:
-                                logger.debug(f"Arbeitnow item error: {item_err}")
-                                continue
-                        logger.info(f"Arbeitnow: {accepted} source listings accepted after filters")
-            except Exception as e:
-                logger.warning("Live Arbeitnow provider unavailable: %s", e)
+                            results.append(ext_opp)
+                            accepted += 1
+                        if len(results) >= limit:
+                            break
+                    except (AttributeError, TypeError, ValueError) as item_err:
+                        logger.debug("Skipping malformed Arbeitnow item: %s", type(item_err).__name__)
+                        continue
+                logger.info(f"Arbeitnow: {accepted} source listings accepted after filters")
 
         # Sorting
         if sort_by == "closing_soon":

@@ -24,6 +24,7 @@ logger = logging.getLogger("supabase_migration")
 # 4. documents (references users.id)
 # 5. applications (references users.id, opportunities.id)
 # 6. approval_records (references applications.id, users.id)
+# 7. saved_opportunities (references users.id, opportunities.id)
 TABLE_MIGRATION_ORDER = [
     "users",
     "profiles",
@@ -31,6 +32,7 @@ TABLE_MIGRATION_ORDER = [
     "documents",
     "applications",
     "approval_records",
+    "saved_opportunities",
 ]
 
 def backup_source_database(source_url: str) -> str | None:

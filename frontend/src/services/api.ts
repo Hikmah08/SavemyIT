@@ -23,8 +23,11 @@ export interface EducationRecord {
   id: string;
   institution: string;
   course: string;
+  level?: string | null;
+  degree_type?: string | null;
   graduation_year?: string | null;
   gpa?: string | null;
+  is_verified?: boolean;
   provenance?: string;
 }
 
@@ -32,6 +35,8 @@ export interface ProfileRecord {
   id?: string;
   user_id?: string;
   full_name?: string;
+  headline?: string | null;
+  bio?: string | null;
   display_name?: string | null;
   username?: string | null;
   email?: string;
@@ -43,6 +48,9 @@ export interface ProfileRecord {
   education?: EducationRecord[];
   skills: string[];
   skill_records?: SkillRecord[];
+  experience?: unknown[];
+  projects?: unknown[];
+  certifications?: unknown[];
   preferences?: {
     locations?: LocationPreference[];
     preferred_cities?: string[];
@@ -79,6 +87,11 @@ export interface OpportunityRecord {
   } | null;
 }
 
+export interface ApplicationAnswer {
+  question: string;
+  answer: string;
+}
+
 export interface ApplicationRecord {
   id: string;
   opportunity_id: string;
@@ -86,18 +99,50 @@ export interface ApplicationRecord {
   organization: string;
   status: string;
   cover_letter: string;
+  answers: ApplicationAnswer[];
+  attached_document_ids: string[];
   version: number;
   content_hash?: string | null;
   approved_hash?: string | null;
+  approved_at?: string | null;
   is_approved: boolean;
+  submission_date?: string | null;
+  /** "user_reported_external": the user submitted via the employer; SavemyIT never transmits applications. */
+  submission_method?: string | null;
+  opportunity_url?: string | null;
+  deadline?: string;
 }
+
+export type ApplicationUpdatePayload = Partial<
+  Pick<ApplicationRecord, "cover_letter" | "answers" | "attached_document_ids" | "status">
+> & { notes?: string };
+
+export const DOCUMENT_TYPES = [
+  { value: "cv", label: "CV / Résumé" },
+  { value: "transcript", label: "Academic transcript" },
+  { value: "certificate", label: "Certificate" },
+  { value: "recommendation_letter", label: "Recommendation / SIWES letter" },
+  { value: "cover_letter", label: "Cover letter" },
+  { value: "other", label: "Other" },
+] as const;
 
 export interface DocumentRecord {
   id: string;
   original_filename: string;
   document_type: string;
+  file_type?: string;
   file_size: number;
   provenance: string;
+  created_at?: string;
+}
+
+export interface MatchFactor {
+  factor: "skills" | "education" | "location" | "industry";
+  weight: number;
+  assessed: boolean;
+  score: number;
+  points: number;
+  detail: string;
 }
 
 export interface MatchResult {
@@ -105,6 +150,10 @@ export interface MatchResult {
   explanation: string;
   skills_match: string[];
   missing_skills: string[];
+  warnings?: string[];
+  factors?: MatchFactor[];
+  data_coverage_percentage?: number;
+  eligibility_disclaimer?: string;
 }
 
 export interface FormPreparationResult {
@@ -138,6 +187,50 @@ function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   return fetch(input, { ...init, credentials: "include" });
 }
 
+/** Error carrying the HTTP status so callers can distinguish 401/404/409 etc. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+async function errorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = await res.json();
+    const detail = body?.detail;
+    if (typeof detail === "string") return detail;
+    if (Array.isArray(detail) && detail.length) {
+      // FastAPI validation errors: report the first human-readable message.
+      const first = detail[0];
+      if (first && typeof first.msg === "string") return first.msg.replace(/^Value error, /, "");
+    }
+  } catch {
+    // Non-JSON error body (proxy error page, etc.).
+  }
+  return `${fallback} (HTTP ${res.status})`;
+}
+
+/** Fetch JSON from the API, throwing ApiError for any non-2xx response. */
+async function requestJson<T>(path: string, init: RequestInit, fallback: string): Promise<T> {
+  let res: Response;
+  try {
+    res = await apiFetch(`${API_BASE}${path}`, {
+      ...init,
+      headers: { ...authHeaders(), ...(init.headers as Record<string, string> | undefined) },
+    });
+  } catch {
+    throw new ApiError(`Unable to reach the SavemyIT API at ${API_BASE}. Check your connection and try again.`, 0);
+  }
+  if (!res.ok) throw new ApiError(await errorMessage(res, fallback), res.status);
+  return res.json() as Promise<T>;
+}
+
+const jsonBody = (body: unknown): RequestInit => ({
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
 let storedToken: string | null = null;
 if (typeof window !== "undefined") {
   storedToken = localStorage.getItem("savemyit_token");
@@ -170,125 +263,57 @@ export async function registerUser(payload: {
   full_name: string;
   display_name?: string;
   username?: string;
-}) {
-  const res = await apiFetch(`${API_BASE}/auth/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.detail || "Registration failed");
-  }
-  const data = await res.json();
-  if (data.access_token) {
-    setAuthToken(data.access_token);
-  }
+}): Promise<{ message: string; user: UserSummary; access_token?: string }> {
+  const data = await requestJson<{ message: string; user: UserSummary; access_token?: string }>(
+    "/auth/register", { method: "POST", ...jsonBody(payload) }, "Registration failed"
+  );
+  if (data.access_token) setAuthToken(data.access_token);
   return data;
 }
 
-export async function requestPasswordReset(email: string) {
-  const res = await apiFetch(`${API_BASE}/auth/password-reset-request`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email }),
-  });
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.detail || "Password reset request failed");
-  }
-  return res.json();
+export function requestPasswordReset(email: string): Promise<{ message: string; dev_token?: string }> {
+  return requestJson("/auth/password-reset-request", { method: "POST", ...jsonBody({ email }) }, "Password reset request failed");
 }
 
-export async function confirmPasswordReset(payload: { token: string; new_password: string }) {
-  const res = await apiFetch(`${API_BASE}/auth/password-reset-confirm`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.detail || "Password reset failed");
-  }
-  return res.json();
+export function confirmPasswordReset(payload: { token: string; new_password: string }) {
+  return requestJson<{ message: string }>("/auth/password-reset-confirm", { method: "POST", ...jsonBody(payload) }, "Password reset failed");
 }
 
 export async function signInUser(payload: { email_or_username: string; password: string }): Promise<{
   user: UserSummary;
   access_token?: string;
 }> {
-  try {
-    const res = await apiFetch(`${API_BASE}/auth/sign-in`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) {
-      let errorMsg = "Sign-in failed";
-      try {
-        const err = await res.json();
-        errorMsg = err.detail || errorMsg;
-      } catch {
-        errorMsg = `Server error (${res.status}): ${res.statusText}`;
-      }
-      throw new Error(errorMsg);
-    }
-    const data = await res.json();
-    if (data.access_token) {
-      setAuthToken(data.access_token);
-    }
-    return data;
-  } catch (err: unknown) {
-    if (err instanceof Error && err.message.includes("Failed to fetch")) {
-      throw new Error(`Unable to connect to the SavemyIT API server at ${API_BASE}. Check that the backend is running and reachable.`);
-    }
-    throw err;
-  }
+  const data = await requestJson<{ user: UserSummary; access_token?: string }>(
+    "/auth/sign-in", { method: "POST", ...jsonBody(payload) }, "Sign-in failed"
+  );
+  if (data.access_token) setAuthToken(data.access_token);
+  return data;
 }
 
 export async function signOutUser() {
-  setAuthToken(null);
-  await apiFetch(`${API_BASE}/auth/sign-out`, { method: "POST" });
-}
-
-export async function fetchCurrentUser(): Promise<UserSummary> {
-  const res = await apiFetch(`${API_BASE}/auth/me`, {
-    headers: { ...authHeaders() },
-  });
-  if (!res.ok) throw new Error("Unauthorized");
-  return res.json();
-}
-
-export async function updateAccountSettings(payload: Partial<UserSummary>) {
-  const res = await apiFetch(`${API_BASE}/auth/account`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.detail || "Failed to update account");
+  // Send the request while the credential is still attached, then always clear it locally.
+  try {
+    await requestJson("/auth/sign-out", { method: "POST" }, "Sign-out failed");
+  } finally {
+    setAuthToken(null);
   }
-  return res.json();
+}
+
+export function fetchCurrentUser(): Promise<UserSummary> {
+  return requestJson("/auth/me", {}, "Unauthorized");
+}
+
+export function updateAccountSettings(payload: Partial<UserSummary>): Promise<{ user: UserSummary }> {
+  return requestJson("/auth/account", { method: "PUT", ...jsonBody(payload) }, "Failed to update account");
 }
 
 // Profile
-export async function fetchProfile(): Promise<ProfileRecord> {
-  const res = await apiFetch(`${API_BASE}/profile`, {
-    headers: { ...authHeaders() },
-  });
-  if (!res.ok) throw new Error("Failed to load profile");
-  return res.json();
+export function fetchProfile(): Promise<ProfileRecord> {
+  return requestJson("/profile", {}, "Failed to load profile");
 }
 
-export async function updateProfile(data: Partial<ProfileRecord>): Promise<ProfileRecord> {
-  const res = await apiFetch(`${API_BASE}/profile`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify(data),
-  });
-  if (!res.ok) throw new Error("Failed to update profile");
-  return res.json();
+export function updateProfile(data: Partial<ProfileRecord>): Promise<ProfileRecord> {
+  return requestJson("/profile", { method: "PUT", ...jsonBody(data) }, "Failed to update profile");
 }
 
 // Core Skills & Competencies
@@ -321,7 +346,7 @@ export interface SocialProfileLink {
   added_at: string;
 }
 
-export type SocialConnectionState = 
+export type SocialConnectionState =
   | "link_added"
   | "awaiting_permission"
   | "connected"
@@ -335,160 +360,110 @@ export const SOCIAL_PLATFORM_OPTIONS = [
   "Behance", "Dribbble", "Kaggle", "GoogleScholar", "ResearchGate", "Other"
 ] as const;
 
-export async function fetchSocialProfiles(): Promise<SocialProfileLink[]> {
-  const res = await apiFetch(`${API_BASE}/profile/social-profiles`, {
-    headers: { ...authHeaders() },
-  });
-  if (!res.ok) throw new Error("Failed to fetch social profiles");
-  return res.json();
+export function fetchSocialProfiles(): Promise<SocialProfileLink[]> {
+  return requestJson("/profile/social-profiles", {}, "Failed to fetch social profiles");
 }
 
-export async function addSocialProfile(payload: {
+export function addSocialProfile(payload: {
   platform: string;
   url: string;
   username?: string;
   display_label?: string;
 }): Promise<SocialProfileLink> {
-  const res = await apiFetch(`${API_BASE}/profile/social-profiles`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || "Failed to add social profile");
-  }
-  return res.json();
+  return requestJson("/profile/social-profiles", { method: "POST", ...jsonBody(payload) }, "Failed to add social profile");
 }
 
-export async function updateSocialProfile(
+export function updateSocialProfile(
   profileId: string,
   updates: { url?: string; username?: string; display_label?: string; connection_state?: string }
 ): Promise<SocialProfileLink> {
-  const res = await apiFetch(`${API_BASE}/profile/social-profiles/${profileId}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify(updates),
-  });
-  if (!res.ok) throw new Error("Failed to update social profile");
-  return res.json();
+  return requestJson(`/profile/social-profiles/${encodeURIComponent(profileId)}`, { method: "PUT", ...jsonBody(updates) }, "Failed to update social profile");
 }
 
-export async function deleteSocialProfile(profileId: string): Promise<{ status: string; message: string }> {
-  const res = await apiFetch(`${API_BASE}/profile/social-profiles/${profileId}`, {
-    method: "DELETE",
-    headers: { ...authHeaders() },
-  });
-  if (!res.ok) throw new Error("Failed to delete social profile");
-  return res.json();
+export function deleteSocialProfile(profileId: string): Promise<{ status: string; message: string }> {
+  return requestJson(`/profile/social-profiles/${encodeURIComponent(profileId)}`, { method: "DELETE" }, "Failed to delete social profile");
 }
 
-export async function grantSocialConsent(profileId: string): Promise<{
+export function grantSocialConsent(profileId: string): Promise<{
   status: string;
   connection_state: string;
   message: string;
   next_steps: string[];
 }> {
-  const res = await apiFetch(`${API_BASE}/profile/social-profiles/${profileId}/consent`, {
-    method: "POST",
-    headers: { ...authHeaders() },
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || "Failed to record consent");
-  }
-  return res.json();
+  return requestJson(`/profile/social-profiles/${encodeURIComponent(profileId)}/consent`, { method: "POST" }, "Failed to record consent");
 }
 
-export async function fetchSkills(): Promise<SkillRecord[]> {
-  const res = await apiFetch(`${API_BASE}/profile/skills`, {
-    headers: { ...authHeaders() },
-  });
-  if (!res.ok) throw new Error("Failed to load skills");
-  return res.json();
+export function fetchSkills(): Promise<SkillRecord[]> {
+  return requestJson("/profile/skills", {}, "Failed to load skills");
 }
 
-export async function addSkill(skill: Partial<SkillRecord>): Promise<SkillRecord> {
-  const res = await apiFetch(`${API_BASE}/profile/skills`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify(skill),
-  });
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.detail || "Failed to add skill");
-  }
-  return res.json();
+export function addSkill(skill: Partial<SkillRecord>): Promise<SkillRecord> {
+  return requestJson("/profile/skills", { method: "POST", ...jsonBody(skill) }, "Failed to add skill");
 }
 
-export async function updateSkill(skillId: string, updates: Partial<SkillRecord>): Promise<SkillRecord> {
-  const res = await apiFetch(`${API_BASE}/profile/skills/${skillId}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify(updates),
-  });
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.detail || "Failed to update skill");
-  }
-  return res.json();
+export function updateSkill(skillId: string, updates: Partial<SkillRecord>): Promise<SkillRecord> {
+  return requestJson(`/profile/skills/${encodeURIComponent(skillId)}`, { method: "PUT", ...jsonBody(updates) }, "Failed to update skill");
 }
 
-export async function deleteSkill(skillId: string): Promise<{ status: string; message: string }> {
-  const res = await apiFetch(`${API_BASE}/profile/skills/${skillId}`, {
-    method: "DELETE",
-    headers: { ...authHeaders() },
-  });
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.detail || "Failed to delete skill");
-  }
-  return res.json();
+export function deleteSkill(skillId: string): Promise<{ status: string; message: string }> {
+  return requestJson(`/profile/skills/${encodeURIComponent(skillId)}`, { method: "DELETE" }, "Failed to delete skill");
 }
 
 // Location dataset
 export async function fetchLocationTree(): Promise<LocationTree> {
-  const res = await apiFetch(`${API_BASE}/locations/tree`);
-  if (!res.ok) return {};
-  return res.json();
+  try {
+    return await requestJson<LocationTree>("/locations/tree", {}, "Failed to load locations");
+  } catch {
+    return {};
+  }
 }
 
 // Documents
-export async function fetchUserDocuments(): Promise<DocumentRecord[]> {
-  const res = await apiFetch(`${API_BASE}/documents`, {
-    headers: { ...authHeaders() },
-  });
-  if (!res.ok) throw new Error("Failed to load documents");
-  return res.json();
+export function fetchUserDocuments(): Promise<DocumentRecord[]> {
+  return requestJson("/documents", {}, "Failed to load documents");
 }
 
-export async function uploadDocument(file: File, docType: string = "cv") {
+export function uploadDocument(file: File, docType: string = "cv"): Promise<DocumentRecord> {
   const formData = new FormData();
   formData.append("file", file);
   formData.append("document_type", docType);
-  const res = await apiFetch(`${API_BASE}/documents/upload`, {
-    method: "POST",
-    headers: { ...authHeaders() },
-    body: formData,
-  });
-  if (!res.ok) throw new Error("Document upload failed");
-  return res.json();
+  return requestJson("/documents/upload", { method: "POST", body: formData }, "Document upload failed");
 }
 
-export async function uploadCVFile(file: File): Promise<ExtractedCVReview> {
+export function deleteDocument(docId: string): Promise<{ message: string }> {
+  return requestJson(`/documents/${encodeURIComponent(docId)}`, { method: "DELETE" }, "Failed to delete document");
+}
+
+/** Download a private document through the authenticated endpoint and hand it to the browser. */
+export async function downloadDocument(doc: DocumentRecord): Promise<void> {
+  let res: Response;
+  try {
+    res = await apiFetch(`${API_BASE}/documents/${encodeURIComponent(doc.id)}/download`, { headers: authHeaders() });
+  } catch {
+    throw new ApiError("Unable to reach the SavemyIT API.", 0);
+  }
+  if (!res.ok) throw new ApiError(await errorMessage(res, "Download failed"), res.status);
+  const url = URL.createObjectURL(await res.blob());
+  try {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = doc.original_filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
+export function uploadCVFile(file: File): Promise<ExtractedCVReview> {
   const formData = new FormData();
   formData.append("file", file);
-  const res = await apiFetch(`${API_BASE}/documents/parse-cv`, {
-    method: "POST",
-    headers: { ...authHeaders() },
-    body: formData,
-  });
-  if (!res.ok) throw new Error("Failed to parse CV");
-  return res.json();
+  return requestJson("/documents/parse-cv", { method: "POST", body: formData }, "Failed to parse CV");
 }
 
 // Opportunities & Matching
-export async function fetchOpportunities(params?: {
+export function fetchOpportunities(params?: {
   query?: string;
   location?: string;
   industry?: string;
@@ -502,146 +477,81 @@ export async function fetchOpportunities(params?: {
   undergraduate_only?: boolean;
   source_type?: string;
 }): Promise<OpportunityRecord[]> {
-  const url = new URL(`${API_BASE}/opportunities`);
-  if (params?.query) url.searchParams.set("query", params.query);
-  if (params?.location) url.searchParams.set("location", params.location);
-  if (params?.industry) url.searchParams.set("industry", params.industry);
-  if (params?.category) url.searchParams.set("category", params.category);
-  if (params?.status) url.searchParams.set("status", params.status);
-  if (params?.strict_recency !== undefined) url.searchParams.set("strict_recency", String(params.strict_recency));
-  if (params?.sort_by) url.searchParams.set("sort_by", params.sort_by);
-  if (params?.include_live !== undefined) url.searchParams.set("include_live", String(params.include_live));
-  if (params?.include_closed !== undefined) url.searchParams.set("include_closed", String(params.include_closed));
-  if (params?.include_unverified !== undefined) url.searchParams.set("include_unverified", String(params.include_unverified));
-  if (params?.undergraduate_only !== undefined) url.searchParams.set("undergraduate_only", String(params.undergraduate_only));
-  if (params?.source_type) url.searchParams.set("source_type", params.source_type);
-  const res = await apiFetch(url.toString(), {
-    headers: { ...authHeaders() },
-  });
-  if (!res.ok) throw new Error("Search request failed");
-  return res.json();
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params || {})) {
+    if (value === undefined || value === "") continue;
+    search.set(key, String(value));
+  }
+  const qs = search.toString();
+  return requestJson(`/opportunities${qs ? `?${qs}` : ""}`, {}, "Search request failed");
 }
 
-export async function toggleSaveOpportunity(oppId: string) {
-  const res = await apiFetch(`${API_BASE}/opportunities/${oppId}/save`, {
-    method: "PUT",
-    headers: { ...authHeaders() },
-  });
-  return res.json();
+export function toggleSaveOpportunity(oppId: string): Promise<OpportunityRecord> {
+  return requestJson(`/opportunities/${encodeURIComponent(oppId)}/save`, { method: "PUT" }, "Failed to save opportunity");
 }
 
-export async function fetchOpportunityMatch(oppId: string): Promise<MatchResult> {
-  const res = await apiFetch(`${API_BASE}/matches/${oppId}`, {
-    headers: { ...authHeaders() },
-  });
-  return res.json();
+export function fetchOpportunityMatch(oppId: string): Promise<MatchResult> {
+  return requestJson(`/matches/${encodeURIComponent(oppId)}`, {}, "Match assessment failed");
 }
 
 // Applications & Form Preparation
-export async function fetchApplications(): Promise<ApplicationRecord[]> {
-  const res = await apiFetch(`${API_BASE}/applications`, {
-    headers: { ...authHeaders() },
-  });
-  return res.json();
+export function fetchApplications(): Promise<ApplicationRecord[]> {
+  return requestJson("/applications", {}, "Failed to load applications");
 }
 
-export async function prepareFormMapping(opportunityId: string): Promise<FormPreparationResult> {
-  const res = await apiFetch(`${API_BASE}/applications/prepare-form/${opportunityId}`, {
-    headers: { ...authHeaders() },
-  });
-  if (!res.ok) throw new Error("Form preparation failed");
-  return res.json();
+export function prepareFormMapping(opportunityId: string): Promise<FormPreparationResult> {
+  return requestJson(`/applications/prepare-form/${encodeURIComponent(opportunityId)}`, {}, "Form preparation failed");
 }
 
-export async function fetchApplication(appId: string) {
-  const res = await apiFetch(`${API_BASE}/applications/${appId}`, {
-    headers: { ...authHeaders() },
-  });
-  return res.json();
+export function fetchApplication(appId: string): Promise<ApplicationRecord> {
+  return requestJson(`/applications/${encodeURIComponent(appId)}`, {}, "Failed to load application");
 }
 
-export async function createApplicationFromOpportunity(oppId: string): Promise<ApplicationRecord> {
-  const res = await apiFetch(`${API_BASE}/applications/from-opportunity/${oppId}`, {
-    method: "POST",
-    headers: { ...authHeaders() },
-  });
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.detail || "Failed to create application draft");
-  }
-  return res.json();
+export function createApplicationFromOpportunity(oppId: string): Promise<ApplicationRecord> {
+  return requestJson(`/applications/from-opportunity/${encodeURIComponent(oppId)}`, { method: "POST" }, "Failed to create application draft");
 }
 
-export async function updateApplication(appId: string, payload: Partial<ApplicationRecord>): Promise<ApplicationRecord> {
-  const res = await apiFetch(`${API_BASE}/applications/${appId}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) throw new Error("Failed to update application");
-  return res.json();
+export function updateApplication(appId: string, payload: ApplicationUpdatePayload): Promise<ApplicationRecord> {
+  return requestJson(`/applications/${encodeURIComponent(appId)}`, { method: "PUT", ...jsonBody(payload) }, "Failed to update application");
 }
 
 // Approvals & Submission
-export async function approveApplication(appId: string, confirmed: boolean) {
-  const res = await apiFetch(`${API_BASE}/approvals/${appId}/approve`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify({ confirmed }),
-  });
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.detail || "Approval failed");
-  }
-  return res.json();
+/**
+ * Approve exactly the content the user reviewed. The backend refuses (HTTP 409) if the
+ * stored application no longer matches `contentHash`, e.g. after an edit in another tab.
+ */
+export function approveApplication(appId: string, contentHash: string) {
+  return requestJson<{ message: string; content_hash: string; version: number }>(
+    `/approvals/${encodeURIComponent(appId)}/approve`,
+    { method: "POST", ...jsonBody({ confirmed: true, content_hash: contentHash }) },
+    "Approval failed"
+  );
 }
 
-export async function submitApplication(appId: string) {
-  const res = await apiFetch(`${API_BASE}/approvals/${appId}/submit`, {
-    method: "POST",
-    headers: { ...authHeaders() },
-  });
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.detail || "Submission blocked");
-  }
-  return res.json();
+/** Records that the user submitted the approved version on the employer's own site. Nothing is sent to the employer. */
+export function recordExternalSubmission(appId: string) {
+  return requestJson<{ message: string; external_application_url?: string | null }>(
+    `/approvals/${encodeURIComponent(appId)}/submit`, { method: "POST" }, "Submission blocked"
+  );
 }
 
-// AI Service & CV Intelligence
+// Deterministic CV assistance (no external AI provider is used)
 export async function fetchAIStatus() {
-  const res = await apiFetch(`${API_BASE}/cv/status`, {
-    headers: { ...authHeaders() },
-  });
-  if (!res.ok) return { is_configured: false, provider: "Deterministic Engine" };
-  return res.json();
+  try {
+    return await requestJson<{ is_configured: boolean; provider: string }>("/cv/status", {}, "Status unavailable");
+  } catch {
+    return { is_configured: false, provider: "Deterministic Rules Engine" };
+  }
 }
 
-export async function generateAISummary(tone: string = "balanced") {
-  const res = await apiFetch(`${API_BASE}/cv/generate-summary`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify({ tone }),
-  });
-  if (!res.ok) throw new Error("Failed to generate summary");
-  return res.json();
+export function generateAISummary(tone: string = "balanced") {
+  return requestJson("/cv/generate-summary", { method: "POST", ...jsonBody({ tone }) }, "Failed to generate summary");
 }
 
-export async function tailorCVForOpportunity(opportunityId: string) {
-  const res = await apiFetch(`${API_BASE}/cv/tailor-cv/${opportunityId}`, {
-    method: "POST",
-    headers: { ...authHeaders() },
-  });
-  if (!res.ok) throw new Error("Failed to tailor CV for opportunity");
-  return res.json();
+export function tailorCVForOpportunity(opportunityId: string) {
+  return requestJson(`/cv/tailor-cv/${encodeURIComponent(opportunityId)}`, { method: "POST" }, "Failed to tailor CV for opportunity");
 }
 
-export async function suggestQuestionAnswer(question: string, opportunity?: OpportunityRecord) {
-  const res = await apiFetch(`${API_BASE}/cv/suggest-answer`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify({ question, opportunity }),
-  });
-  if (!res.ok) throw new Error("Failed to suggest question answer");
-  return res.json();
+export function suggestQuestionAnswer(question: string, opportunityId?: string) {
+  return requestJson("/cv/suggest-answer", { method: "POST", ...jsonBody({ question, opportunity_id: opportunityId }) }, "Failed to suggest question answer");
 }

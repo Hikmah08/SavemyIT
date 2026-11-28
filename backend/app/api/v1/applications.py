@@ -1,20 +1,36 @@
 import json
-from fastapi import APIRouter, HTTPException, Depends
-from typing import Any
+from fastapi import APIRouter, HTTPException, Depends, status
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
-from app.models.db_models import get_db, DBUser, DBApplication
-from app.models.schemas import Application, ApplicationAnswer, FormPrepResult
+from app.models.db_models import get_db, DBUser, DBApplication, DBOpportunity
+from app.models.schemas import Application, ApplicationAnswer, ApplicationUpdate, FormPrepResult
 from app.repositories.database import repo
 from app.services.application_service import ApplicationService
+from app.services.approval_service import ApprovalError
 from app.services.form_prep_service import FormPreparationService
+from app.services.opportunity_mapping import opportunity_to_schema
 from app.core.auth import get_current_user
 
 router = APIRouter()
 
-def _to_schema(a: DBApplication) -> Application:
-    answers_list = [ApplicationAnswer(**ans) for ans in json.loads(a.answers_data or "[]")]
-    doc_ids = json.loads(getattr(a, "attached_document_ids_data", "[]") or "[]")
-    checklist_dict = json.loads(getattr(a, "checklist_data", "{}") or "{}")
+
+def _json(raw: str | None, default):
+    try:
+        value = json.loads(raw) if raw else default
+    except (TypeError, ValueError):
+        return default
+    return value if isinstance(value, type(default)) else default
+
+
+def _to_schema(a: DBApplication, opportunity_url: str | None = None) -> Application:
+    answers_list = []
+    for ans in _json(a.answers_data, []):
+        try:
+            answers_list.append(ApplicationAnswer(**ans))
+        except (TypeError, ValidationError):
+            continue
+    doc_ids = _json(getattr(a, "attached_document_ids_data", None), [])
+    checklist_dict = _json(getattr(a, "checklist_data", None), {})
     default_checklist = {
         "opportunity_reviewed": True,
         "eligibility_checked": False,
@@ -28,7 +44,10 @@ def _to_schema(a: DBApplication) -> Application:
         "final_review_completed": False,
         "user_approval_received": a.is_approved
     }
-    merged_checklist = {**default_checklist, **checklist_dict}
+    merged_checklist = {
+        **default_checklist,
+        **{k: bool(v) for k, v in checklist_dict.items() if k != "user_approval_received"},
+    }
 
     return Application(
         id=a.id,
@@ -39,13 +58,15 @@ def _to_schema(a: DBApplication) -> Application:
         status=a.status,
         cover_letter=a.cover_letter or "",
         cv_version=a.cv_version or "Standard CV v1",
-        cv_recommendations=json.loads(a.cv_recommendations_data or "[]"),
+        cv_recommendations=_json(a.cv_recommendations_data, []),
         answers=answers_list,
         attached_document_ids=doc_ids,
         checklist=merged_checklist,
         notes=a.notes or "",
         deadline=a.deadline or "",
         submission_date=a.submission_date,
+        submission_method=getattr(a, "submission_method", None),
+        opportunity_url=opportunity_url,
         interview_date=a.interview_date,
         version=a.version,
         content_hash=a.content_hash,
@@ -60,7 +81,16 @@ def list_applications(
     db: Session = Depends(get_db)
 ):
     apps = repo.get_user_applications(db, current_user.id)
-    return [_to_schema(a) for a in apps]
+    opp_ids = {a.opportunity_id for a in apps}
+    urls = dict(
+        db.query(DBOpportunity.id, DBOpportunity.url).filter(DBOpportunity.id.in_(opp_ids)).all()
+    ) if opp_ids else {}
+    return [_to_schema(a, urls.get(a.opportunity_id)) for a in apps]
+
+
+def _opportunity_url(db: Session, opportunity_id: str) -> str | None:
+    row = db.query(DBOpportunity.url).filter(DBOpportunity.id == opportunity_id).first()
+    return row[0] if row else None
 
 @router.get("/prepare-form/{opportunity_id}", response_model=FormPrepResult)
 def prepare_form_mapping(
@@ -72,15 +102,10 @@ def prepare_form_mapping(
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found")
         
-    opp_dict = None
     opp = repo.get_public_opportunity(db, opportunity_id)
-    if opp:
-        from app.api.v1.opportunities import _to_schema as _to_opp_schema
-        opp_schema = _to_opp_schema(opp)
-    else:
+    if not opp:
         raise HTTPException(status_code=404, detail="Opportunity not found")
-        
-    return FormPreparationService.prepare_application_form(profile, opp_schema)
+    return FormPreparationService.prepare_application_form(profile, opportunity_to_schema(opp))
 
 @router.get("/{app_id}", response_model=Application)
 def get_application(
@@ -91,7 +116,7 @@ def get_application(
     a = repo.get_user_application(db, app_id, current_user.id)
     if not a:
         raise HTTPException(status_code=404, detail="Application not found")
-    return _to_schema(a)
+    return _to_schema(a, _opportunity_url(db, a.opportunity_id))
 
 @router.post("/from-opportunity/{opportunity_id}", response_model=Application)
 def create_application_from_opportunity(
@@ -101,19 +126,23 @@ def create_application_from_opportunity(
 ):
     try:
         app = ApplicationService.create_application_from_opportunity(db, opportunity_id, current_user.id)
-        return _to_schema(app)
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    return _to_schema(app, _opportunity_url(db, app.opportunity_id))
 
 @router.put("/{app_id}", response_model=Application)
 def update_application(
     app_id: str,
-    payload: dict[str, Any],
+    payload: ApplicationUpdate,
     current_user: DBUser = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     try:
         app = ApplicationService.update_application_content(db, app_id, current_user.id, payload)
-        return _to_schema(app)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except LookupError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")
+    except (ApprovalError, ValueError) as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    return _to_schema(app, _opportunity_url(db, app.opportunity_id))

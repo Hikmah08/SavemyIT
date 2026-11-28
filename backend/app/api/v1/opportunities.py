@@ -1,9 +1,12 @@
-import json
+import logging
+from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Depends
 from sqlalchemy.orm import Session
-from app.models.db_models import get_db, DBOpportunity
+from app.core.auth import get_current_user, get_optional_user
+from app.models.db_models import get_db, DBUser
 from app.models.schemas import Opportunity
 from app.repositories.database import repo
+from app.services.opportunity_mapping import opportunity_to_schema
 from app.services.opportunity_discovery import (
     OpportunityDiscoveryService,
     calculate_four_month_cutoff,
@@ -12,41 +15,7 @@ from app.services.opportunity_discovery import (
 
 router = APIRouter()
 
-def _to_schema(opp: DBOpportunity) -> Opportunity:
-    # Availability cannot be asserted for rows loaded from the database alone.
-    # Live discovery metadata is returned directly from the verified source adapters.
-    return Opportunity(
-        id=opp.id,
-        title=opp.title,
-        organization=opp.organization,
-        department=opp.department,
-        location=opp.location,
-        country=opp.country or "Not specified by source",
-        is_remote=opp.is_remote,
-        industry=opp.industry,
-        category=opp.category or "Opportunity",
-        employment_type=opp.employment_type,
-        duration=opp.duration,
-        compensation=opp.compensation,
-        publication_date=opp.publication_date,
-        deadline=opp.deadline,
-        url=opp.url,
-        description=opp.description,
-        requirements=json.loads(opp.requirements_data or "[]"),
-        preferred_skills=json.loads(opp.preferred_skills_data or "[]"),
-        eligible_levels=json.loads(opp.eligible_levels_data or "[]"),
-        source=opp.source,
-        source_type=opp.source_type or "External job board",
-        discovery_metadata={
-            "availability_status": "unverified",
-            "verification_status": "stored_record_not_rechecked",
-            "source_id": opp.id,
-            "original_post_url": opp.url,
-        },
-        verified=opp.verified,
-        status=opp.status,
-        created_at=opp.created_at
-    )
+_to_schema = opportunity_to_schema
 
 @router.get("", response_model=list[Opportunity])
 async def list_opportunities(
@@ -63,7 +32,8 @@ async def list_opportunities(
     include_live: bool = Query(True, description="Query live external opportunity feeds"),
     include_closed: bool = Query(False, description="Include listings whose source deadline has passed"),
     include_unverified: bool = Query(False, description="Include external listings not independently verified at the employer source"),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: Optional[DBUser] = Depends(get_optional_user),
 ):
     # Sanitize and extract values if defaults are FastAPI Query objects
     def _val(v, default=None):
@@ -102,8 +72,8 @@ async def list_opportunities(
                 limit=50
             )
         except Exception as exc:
-            import logging
-            logging.getLogger(__name__).warning("Error retrieving live opportunities: %s", exc)
+            # Discovery must never take down the finder; stored saved items still render.
+            logging.getLogger(__name__).warning("Error retrieving live opportunities: %s", type(exc).__name__)
             discovered_opps = []
 
     # 2. Apply source_type filter if requested
@@ -116,17 +86,24 @@ async def list_opportunities(
         discovered_opps = [o for o in discovered_opps if o.get("is_remote", False) is is_remote_val]
 
     repo.upsert_discovered_opportunities(db, discovered_opps)
-    by_id = {item["id"]: item for item in discovered_opps}
+    saved_ids = repo.get_saved_opportunity_ids(db, current_user.id) if current_user else set()
+    by_id = {
+        item["id"]: {**item, "status": "saved" if item["id"] in saved_ids else "active"}
+        for item in discovered_opps
+    }
+    if status_val:
+        by_id = {k: v for k, v in by_id.items() if v["status"].lower() == status_val.lower()}
     cutoff = calculate_four_month_cutoff(get_current_lagos_time()).strftime("%Y-%m-%d")
     for stored in repo.get_opportunities(db):
-        item = _to_schema(stored).model_dump(mode="json")
+        is_saved = stored.id in saved_ids
+        item = _to_schema(stored, saved=is_saved).model_dump(mode="json")
         if status_val and item["status"].lower() != status_val.lower():
             continue
-        if stored.status != "saved" and item["id"] not in by_id:
+        if not is_saved and item["id"] not in by_id:
             continue
-        if stored.status != "saved" and recency_val and (not item["publication_date"] or item["publication_date"] < cutoff):
+        if not is_saved and recency_val and (not item["publication_date"] or item["publication_date"] < cutoff):
             continue
-        if stored.status != "saved" and undergrad_val and item["category"].lower() not in {
+        if not is_saved and undergrad_val and item["category"].lower() not in {
             "internship", "siwes / industrial training"
         }:
             continue
@@ -160,20 +137,26 @@ async def list_opportunities(
     return [Opportunity(**item) for item in by_id.values()]
 
 @router.get("/{opp_id}", response_model=Opportunity)
-def get_opportunity(opp_id: str, db: Session = Depends(get_db)):
-    # Check local db first
-    opp = repo.get_public_opportunity(db, opp_id)
-    if opp:
-        return _to_schema(opp)
-    
-    raise HTTPException(status_code=404, detail="Opportunity not found")
-
-@router.put("/{opp_id}/save", response_model=Opportunity)
-def toggle_save_opportunity(opp_id: str, db: Session = Depends(get_db)):
+def get_opportunity(
+    opp_id: str,
+    db: Session = Depends(get_db),
+    current_user: Optional[DBUser] = Depends(get_optional_user),
+):
     opp = repo.get_public_opportunity(db, opp_id)
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity not found")
+    saved = bool(current_user) and opp.id in repo.get_saved_opportunity_ids(db, current_user.id)
+    return _to_schema(opp, saved=saved)
 
-    opp.status = "saved" if opp.status != "saved" else "active"
-    db.commit()
-    return _to_schema(opp)
+@router.put("/{opp_id}/save", response_model=Opportunity)
+def toggle_save_opportunity(
+    opp_id: str,
+    db: Session = Depends(get_db),
+    current_user: DBUser = Depends(get_current_user),
+):
+    """Toggle the signed-in user's bookmark. Saved state is per user, never global."""
+    opp = repo.get_public_opportunity(db, opp_id)
+    if not opp:
+        raise HTTPException(status_code=404, detail="Opportunity not found")
+    saved = repo.toggle_saved_opportunity(db, current_user.id, opp.id)
+    return _to_schema(opp, saved=saved)

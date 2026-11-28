@@ -5,15 +5,22 @@ import pypdf
 import docx
 
 class CVParserService:
+    MAX_PDF_PAGES = 40
+    MAX_TEXT_CHARS = 200_000
+
     @staticmethod
     def extract_text_from_pdf(file_bytes: bytes) -> str:
         reader = pypdf.PdfReader(io.BytesIO(file_bytes))
-        text = ""
-        for page in reader.pages:
+        if reader.is_encrypted:
+            raise ValueError("Encrypted PDFs are not supported.")
+        parts: list[str] = []
+        for page in reader.pages[: CVParserService.MAX_PDF_PAGES]:
             extracted = page.extract_text()
             if extracted:
-                text += extracted + "\n"
-        return text
+                parts.append(extracted)
+            if sum(len(p) for p in parts) > CVParserService.MAX_TEXT_CHARS:
+                break
+        return "\n".join(parts)[: CVParserService.MAX_TEXT_CHARS]
 
     @staticmethod
     def extract_text_from_docx(file_bytes: bytes) -> str:
@@ -22,7 +29,7 @@ class CVParserService:
         for p in doc.paragraphs:
             if p.text:
                 text.append(p.text)
-        return "\n".join(text)
+        return "\n".join(text)[: CVParserService.MAX_TEXT_CHARS]
 
     @staticmethod
     def extract_facts(raw_text: str, filename: str) -> dict[str, Any]:
