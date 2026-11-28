@@ -43,7 +43,8 @@ test("opportunities expose source provenance, status and honest feed states", ()
   assert.match(page, /role="alert"/);
   assert.match(page, /does not substitute demo records/);
   assert.match(page, /useState\("verified"\)/);
-  assert.match(page, /include_unverified: availabilityFilter === "all" \|\| availabilityFilter === "unverified"/);
+  assert.match(page, /const needsUnverified = availabilityFilter === "all" \|\| availabilityFilter === "unverified"/);
+  assert.match(page, /include_unverified: needsUnverified/);
   assert.match(page, /Review original listing/);
   assert.match(page, /Eligibility:/);
 });
@@ -85,4 +86,14 @@ test("geolocation resolves only nearby supported cities", { skip: !process.featu
   assert.equal(findNearestSupportedCity(7.15, 3.35)?.city, "Abeokuta");
   assert.equal(findNearestSupportedCity(9.06, 7.49)?.city, "Abuja");
   assert.equal(findNearestSupportedCity(-33.9, 18.4), null); // Cape Town: unsupported, no guess
+});
+
+test("finder filters apply automatically, ignore stale responses and stay separate from preferences", () => {
+  assert.match(page, /requestId !== searchRequestRef\.current/);
+  assert.match(page, /setTimeout\(\(\) => void runOpportunitySearch\(false\), 400\)/);
+  assert.doesNotMatch(page, /locationFilter/);
+  // Preferences tab has its own location selection.
+  const prefs = page.slice(page.indexOf("TAB: INTERNSHIP PREFERENCES"), page.indexOf("TAB: SETTINGS"));
+  assert.match(prefs, /value=\{prefCountry\}/);
+  assert.doesNotMatch(prefs, /selectedCountry|handleCountryChange/);
 });

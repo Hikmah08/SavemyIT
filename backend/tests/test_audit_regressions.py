@@ -586,6 +586,7 @@ def _finder_sources(monkeypatch, extra_unverified: int = 0):
     async def evergreen(client):
         rec = _employer_record("shell_ng_siwes", "Not provided by source", "evergreen_program")
         rec.update({"location": "Nigeria", "industry": "Not specified by source",
+                    "category": "SIWES / Industrial Training",
                     "source": "Shell Nigeria Official Careers", "publication_date": None})
         return [rec]
 
@@ -630,3 +631,61 @@ def test_all_records_view_keeps_verified_listings_first(monkeypatch):
     monkeypatch.setattr(opportunity_discovery, "_load_arbeitnow_items", arbeitnow)
     ids = [o["id"] for o in _client().get("/api/v1/opportunities", params={"include_unverified": "true"}).json()]
     assert ids[:2] == ["chevron_R1", "shell_ng_siwes"]
+
+
+def _portal_and_vacancy_sources(monkeypatch):
+    async def chevron(client, **kwargs):
+        intern = _employer_record("chevron_intern", "Not provided by source")
+        intern.update({"title": "Software Engineering Internship", "category": "Internship"})
+        staff = _employer_record("chevron_staff", "Not provided by source")
+        staff.update({"title": "Senior Reservoir Engineer", "category": "Opportunity"})
+        return [intern, staff]
+
+    async def evergreen(client):
+        portal = _employer_record("mtn_ng_careers", "Not provided by source", "evergreen_portal")
+        portal.update({"category": "Career portal", "location": "Nigeria", "publication_date": None})
+        return [portal]
+
+    monkeypatch.setattr(opportunity_discovery, "fetch_chevron_listings", chevron)
+    monkeypatch.setattr(opportunity_discovery, "fetch_evergreen_employer_pages", evergreen)
+
+
+def test_multi_word_search_matches_words_in_any_order(monkeypatch):
+    _portal_and_vacancy_sources(monkeypatch)
+    c = _client()
+    for query in ("software intern", "intern software", "SOFTWARE  internship"):
+        ids = {o["id"] for o in c.get("/api/v1/opportunities", params={"query": query}).json()}
+        assert ids == {"chevron_intern"}, query
+    assert c.get("/api/v1/opportunities", params={"query": "software reservoir"}).json() == []
+
+
+def test_undergraduate_switch_controls_employer_sources(monkeypatch):
+    _portal_and_vacancy_sources(monkeypatch)
+    c = _client()
+    on = {o["id"] for o in c.get("/api/v1/opportunities", params={"undergraduate_only": "true"}).json()}
+    off = {o["id"] for o in c.get("/api/v1/opportunities", params={"undergraduate_only": "false"}).json()}
+    assert on == {"chevron_intern"}
+    assert off == {"chevron_intern", "chevron_staff", "mtn_ng_careers"}
+
+
+def test_job_board_remote_posts_and_boilerplate_do_not_bypass_filters(monkeypatch):
+    async def none(client, **kwargs):
+        return []
+
+    async def arbeitnow():
+        return [{
+            "slug": "sales-exec", "title": "Account Executive Internship", "company_name": "SaaS Co",
+            "description": "Sales internship. We comply with applicable law and regulations.",
+            "url": "https://www.arbeitnow.com/jobs/sales-exec", "tags": ["sales"], "job_types": [],
+            "location": "Berlin", "remote": True, "created_at": int(time.time()),
+        }]
+
+    monkeypatch.setattr(opportunity_discovery, "fetch_chevron_listings", none)
+    monkeypatch.setattr(opportunity_discovery, "fetch_evergreen_employer_pages", lambda client: none(client))
+    monkeypatch.setattr(opportunity_discovery, "_load_arbeitnow_items", arbeitnow)
+    c = _client()
+    get = lambda **p: [o["id"] for o in c.get("/api/v1/opportunities", params={"include_unverified": "true", **p}).json()]
+    assert get() == ["arb_sales-exec"]
+    assert get(location="Ogun State") == []          # remote, but no stated Nigeria eligibility
+    assert get(location="Remote") == ["arb_sales-exec"]
+    assert get(industry="Law") == []                 # "law" only appears in boilerplate
