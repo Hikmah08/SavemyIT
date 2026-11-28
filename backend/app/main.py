@@ -1,5 +1,8 @@
-from fastapi import FastAPI
+import logging
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from app.core.config import settings
 from app.api.v1 import (
     health, auth_routes, profiles, documents, opportunities, matches, applications, approvals, locations, cv_routes
@@ -11,14 +14,37 @@ app = FastAPI(
     description="SavemyIT API — Personal Application Agent with Live Discovery & Account Management"
 )
 
-# Enable CORS for frontend
+logger = logging.getLogger("savemyit.api")
+
+# Enable CORS for the configured frontend origins only.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    if request.url.path.startswith(settings.API_V1_STR):
+        # API responses carry personal data; never let shared caches keep them.
+        response.headers.setdefault("Cache-Control", "no-store")
+    if settings.is_production:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception(request: Request, exc: Exception):
+    # Log the type server-side; never return stack traces or internal details to clients.
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "An unexpected error occurred. Please try again."})
 
 # Mount API routers
 app.include_router(health.router, prefix=settings.API_V1_STR, tags=["Health"])

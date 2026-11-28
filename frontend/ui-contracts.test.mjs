@@ -47,3 +47,42 @@ test("opportunities expose source provenance, status and honest feed states", ()
   assert.match(page, /Review original listing/);
   assert.match(page, /Eligibility:/);
 });
+
+test("profile metrics and location are computed, never hardcoded", () => {
+  assert.doesNotMatch(page, /"94%"|"40%"/);
+  assert.match(page, /computeProfileCompleteness\(profile, skillRecords\)/);
+  assert.doesNotMatch(page, /setLocationFilter\("Lagos"\)/);
+  assert.match(page, /findNearestSupportedCity\(pos\.coords\.latitude, pos\.coords\.longitude\)/);
+  assert.doesNotMatch(page, /completeness_percentage \?\? 90/);
+});
+
+test("approval sends the reviewed hash and submission is never presented as delivered by SavemyIT", () => {
+  assert.match(page, /approveApplication\(app\.id, app\.content_hash\)/);
+  assert.match(page, /recordExternalSubmission\(app\.id\)/);
+  assert.doesNotMatch(page, /Submitted Successfully|Submission verified and completed|Cryptographically sealed/);
+  assert.match(page, /SavemyIT never sends applications to employers/);
+});
+
+test("no false verification or encryption claims", () => {
+  assert.doesNotMatch(page, /Email Verification Status: Verified/);
+  assert.doesNotMatch(page, /Private & Encrypted/);
+  assert.doesNotMatch(page, /Verified skills successfully merged/);
+});
+
+test("dialogs are accessible and undergraduate filter is a real switch", () => {
+  const modal = readFileSync(new URL("./src/components/Modal.tsx", import.meta.url), "utf8");
+  assert.match(modal, /role="dialog"/);
+  assert.match(modal, /aria-modal="true"/);
+  assert.match(modal, /event\.key === "Escape"/);
+  assert.doesNotMatch(page, /fixed inset-0 z-50 flex items-center justify-center/);
+  assert.match(page, /role="switch"\s+aria-checked=\{undergraduateOnly\}/);
+});
+
+// Importing .ts directly needs Node's built-in type stripping (Node >= 22.18 / 23.6).
+test("geolocation resolves only nearby supported cities", { skip: !process.features?.typescript && "Node without TypeScript stripping" }, async () => {
+  const { findNearestSupportedCity } = await import("./src/lib/geo.ts");
+  assert.equal(findNearestSupportedCity(6.45, 3.4)?.city, "Lagos");
+  assert.equal(findNearestSupportedCity(7.15, 3.35)?.city, "Abeokuta");
+  assert.equal(findNearestSupportedCity(9.06, 7.49)?.city, "Abuja");
+  assert.equal(findNearestSupportedCity(-33.9, 18.4), null); // Cape Town: unsupported, no guess
+});

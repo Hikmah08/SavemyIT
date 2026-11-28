@@ -1,7 +1,6 @@
-import json
 from datetime import datetime, timezone
 from sqlalchemy import (
-    create_engine, Column, String, Integer, Boolean, Text, DateTime, ForeignKey, inspect
+    create_engine, Column, String, Integer, Boolean, Text, DateTime, ForeignKey, UniqueConstraint, inspect
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from app.core.config import settings
@@ -53,6 +52,9 @@ class DBProfile(Base):
     social_profiles_data = Column(Text, default="[]")
     reusable_vault_data = Column(Text, default="{}")
     preferences_data = Column(Text, default="{}")
+    # User-entered identity details (nationality, state of origin, ...). Stored as JSON
+    # so new optional form fields never require destructive schema changes.
+    personal_details_data = Column(Text, default="{}")
     onboarding_completed = Column(Boolean, default=False)
     onboarding_step = Column(Integer, default=1)
     
@@ -71,6 +73,8 @@ class DBDocument(Base):
     file_size = Column(Integer, nullable=False)
     document_type = Column(String, default="cv")
     extracted_text = Column(Text, nullable=True)
+    # SHA-256 of the stored bytes; binds approvals to the exact attached file contents.
+    file_sha256 = Column(String, nullable=True)
     provenance = Column(String, default="user_upload")
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
@@ -124,6 +128,9 @@ class DBApplication(Base):
     deadline = Column(String, default="")
     
     submission_date = Column(String, nullable=True)
+    # How the submission was recorded. SavemyIT does not transmit applications to
+    # employers, so the only supported value is "user_reported_external".
+    submission_method = Column(String, nullable=True)
     interview_date = Column(String, nullable=True)
     version = Column(Integer, default=1)
     content_hash = Column(String, nullable=True)
@@ -141,12 +148,23 @@ class DBApprovalRecord(Base):
     
     id = Column(String, primary_key=True, index=True)
     application_id = Column(String, ForeignKey("applications.id"), nullable=False, index=True)
-    user_id = Column(String, nullable=False)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
     application_version = Column(Integer, nullable=False)
     content_hash = Column(String, nullable=False)
     user_confirmed = Column(Boolean, default=True)
     approved_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-    approver_ip = Column(String, default="127.0.0.1")
+    approver_ip = Column(String, nullable=True)
+
+
+class DBSavedOpportunity(Base):
+    """Per-user bookmark of an opportunity (opportunity rows are shared across users)."""
+    __tablename__ = "saved_opportunities"
+    __table_args__ = (UniqueConstraint("user_id", "opportunity_id", name="uq_saved_opportunity_user"),)
+
+    id = Column(String, primary_key=True)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
+    opportunity_id = Column(String, ForeignKey("opportunities.id"), nullable=False, index=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 # Database Engine (Supports SQLite locally and PostgreSQL in production)
 def get_engine_args():
@@ -186,10 +204,15 @@ def init_db():
             "reusable_vault_data": "TEXT DEFAULT '{}'",
             "skill_records_data": "TEXT DEFAULT '[]'",
             "social_profiles_data": "TEXT DEFAULT '[]'",
+            "personal_details_data": "TEXT DEFAULT '{}'",
+        },
+        "documents": {
+            "file_sha256": "VARCHAR",
         },
         "applications": {
             "attached_document_ids_data": "TEXT DEFAULT '[]'",
             "checklist_data": "TEXT DEFAULT '{}'",
+            "submission_method": "VARCHAR",
         },
         "opportunities": {
             "country": "VARCHAR DEFAULT 'Not specified by source'",

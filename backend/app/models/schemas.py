@@ -1,32 +1,88 @@
+import re
 from datetime import datetime, timezone
-from enum import Enum
-from typing import Any, Optional
-from pydantic import BaseModel, EmailStr, Field
+from typing import Any, Literal, Optional
+from urllib.parse import urlsplit
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+USERNAME_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9_.-]{1,28}[a-z0-9])$")
+MAX_URL_LENGTH = 2048
+
+
+def validate_http_url(value: Optional[str]) -> Optional[str]:
+    """Accept only absolute http(s) URLs so user links can never become javascript:/data: links."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_URL_LENGTH:
+        raise ValueError("URL is too long.")
+    parts = urlsplit(cleaned)
+    if parts.scheme.lower() not in {"http", "https"} or not parts.netloc or any(c.isspace() for c in cleaned):
+        raise ValueError("URL must be an absolute http:// or https:// address.")
+    return cleaned
+
+
+def normalize_username(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip().lower()
+    if not cleaned:
+        return None
+    if not USERNAME_PATTERN.fullmatch(cleaned):
+        raise ValueError(
+            "Username must be 3-30 characters using letters, numbers, '.', '_' or '-', "
+            "and must start and end with a letter or number."
+        )
+    return cleaned
+
+
+def validate_password_bytes(value: str) -> str:
+    # bcrypt only uses the first 72 bytes and bcrypt>=5 rejects longer input outright.
+    if len(value.encode("utf-8")) > 72:
+        raise ValueError("Password must be at most 72 bytes.")
+    return value
 
 # Auth Schemas
 class UserRegister(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=8, description="Password must be at least 8 characters")
-    full_name: str = Field(..., min_length=2)
-    display_name: Optional[str] = None
+    full_name: str = Field(..., min_length=2, max_length=120)
+    display_name: Optional[str] = Field(None, max_length=80)
     username: Optional[str] = None
 
+    _username = field_validator("username")(normalize_username)
+    _password = field_validator("password")(validate_password_bytes)
+
+    @field_validator("full_name")
+    @classmethod
+    def _strip_full_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Full name must be at least 2 characters.")
+        return cleaned
+
 class UserLogin(BaseModel):
-    email_or_username: str
-    password: str
+    email_or_username: str = Field(..., min_length=1, max_length=320)
+    password: str = Field(..., min_length=1, max_length=256)
 
 class PasswordResetRequest(BaseModel):
     email: EmailStr
 
 class PasswordResetConfirm(BaseModel):
-    token: str
+    token: str = Field(..., min_length=10, max_length=256)
     new_password: str = Field(..., min_length=8)
 
+    _password = field_validator("new_password")(validate_password_bytes)
+
 class UserUpdate(BaseModel):
-    display_name: Optional[str] = None
+    display_name: Optional[str] = Field(None, max_length=80)
     username: Optional[str] = None
-    full_name: Optional[str] = None
+    full_name: Optional[str] = Field(None, max_length=120)
     avatar_url: Optional[str] = None
+
+    _username = field_validator("username")(normalize_username)
+    _avatar = field_validator("avatar_url")(validate_http_url)
 
 class UserOut(BaseModel):
     id: str
@@ -38,8 +94,7 @@ class UserOut(BaseModel):
     avatar_url: Optional[str] = None
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Location Preferences
 class LocationItem(BaseModel):
@@ -48,30 +103,23 @@ class LocationItem(BaseModel):
     city: Optional[str] = None
 
 class InternshipPreferences(BaseModel):
-    locations: list[LocationItem] = [
-        LocationItem(country="Nigeria", region="Lagos State", city="Lagos"),
-        LocationItem(country="United Kingdom", region="Greater London", city="London")
-    ]
-    preferred_countries: list[str] = ["Nigeria", "United Kingdom"]
-    preferred_regions: list[str] = ["Lagos State", "Greater London"]
-    preferred_cities: list[str] = ["Lagos", "London", "Abeokuta", "Abuja"]
+    # Defaults are deliberately empty: preferences are only ever what the user saved.
+    # (Earlier versions pre-filled cities, industries and an availability date, which
+    # then appeared in match scores and application forms as if the user had chosen them.)
+    locations: list[LocationItem] = []
+    preferred_countries: list[str] = []
+    preferred_regions: list[str] = []
+    preferred_cities: list[str] = []
     allow_remote: bool = True
     allow_hybrid: bool = True
     allow_onsite: bool = True
-    willing_to_relocate: bool = True
-    open_to_international: bool = True
-    preferred_industries: list[str] = [
-        "Computer Science and Software Engineering",
-        "Accounting and Finance",
-        "Agriculture and Agricultural Economics",
-        "Medicine, Nursing, Pharmacy and Public Health",
-        "Engineering: Civil, Mechanical, Electrical, Chemical and Agricultural",
-        "Law"
-    ]
-    preferred_roles: list[str] = ["Intern / Graduate Trainee"]
-    preferred_duration: str = "3-6 Months"
-    availability_start: str = "2025-06-01"
-    compensation_preference: str = "paid_only"
+    willing_to_relocate: bool = False
+    open_to_international: bool = False
+    preferred_industries: list[str] = []
+    preferred_roles: list[str] = []
+    preferred_duration: str = ""
+    availability_start: str = ""
+    compensation_preference: str = ""
 
 # Comprehensive Academic & Personal Information
 class SkillRecord(BaseModel):
@@ -142,6 +190,14 @@ class SocialLink(BaseModel):
     description: Optional[str] = None
     verified: bool = False
 
+    @field_validator("url")
+    @classmethod
+    def _url(cls, value: str) -> str:
+        cleaned = validate_http_url(value)
+        if not cleaned:
+            raise ValueError("A profile URL is required.")
+        return cleaned
+
 # Reusable Form Information Vault
 class ReusableFormVault(BaseModel):
     tell_me_about_yourself: str = ""
@@ -203,6 +259,8 @@ class ProjectRecord(BaseModel):
     outcomes: Optional[str] = None
     provenance: str = "self_reported"
 
+    _urls = field_validator("project_url", "repo_url")(validate_http_url)
+
 class CertificationRecord(BaseModel):
     id: str
     name: str
@@ -212,6 +270,8 @@ class CertificationRecord(BaseModel):
     credential_id: Optional[str] = None
     credential_url: Optional[str] = None
     provenance: str = "self_reported"
+
+    _urls = field_validator("credential_url")(validate_http_url)
 
 # Expanded Full Profile
 # ─── Social Profile Intelligence (Issue 7) ───────────────────────────────────
@@ -233,6 +293,14 @@ class SocialProfileLink(BaseModel):
     insights: list[dict] = []
     added_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
+    @field_validator("url")
+    @classmethod
+    def _url(cls, value: str) -> str:
+        cleaned = validate_http_url(value)
+        if not cleaned:
+            raise ValueError("A profile URL is required.")
+        return cleaned
+
 class SocialInsight(BaseModel):
     """An insight extracted from a social profile, with full provenance tracking."""
     id: str
@@ -249,17 +317,27 @@ class SocialInsight(BaseModel):
     user_edited_value: Optional[str] = None
 
 class SocialProfileCreate(BaseModel):
-    platform: str
+    platform: str = Field(..., min_length=1, max_length=40)
     url: str
-    username: Optional[str] = None
-    display_label: Optional[str] = None
+    username: Optional[str] = Field(None, max_length=120)
+    display_label: Optional[str] = Field(None, max_length=120)
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, value: str) -> str:
+        cleaned = validate_http_url(value)
+        if not cleaned:
+            raise ValueError("A profile URL is required.")
+        return cleaned
 
 class SocialProfileUpdate(BaseModel):
     url: Optional[str] = None
-    username: Optional[str] = None
-    display_label: Optional[str] = None
+    username: Optional[str] = Field(None, max_length=120)
+    display_label: Optional[str] = Field(None, max_length=120)
     connection_state: Optional[str] = None
     consent_given: Optional[bool] = None
+
+    _url = field_validator("url")(validate_http_url)
 
 class SocialInsightUpdate(BaseModel):
     provenance_status: Optional[str] = None  # only "user_confirmed" or "rejected" allowed
@@ -281,14 +359,15 @@ class FullProfile(BaseModel):
     alternative_email: Optional[str] = None
     phone: Optional[str] = None
     whatsapp_number: Optional[str] = None
-    nationality: Optional[str] = "Nigerian"
+    # No identity defaults: values appear only when the user has saved them.
+    nationality: Optional[str] = None
     state_of_origin: Optional[str] = None
     lga_of_origin: Optional[str] = None
-    state_of_residence: Optional[str] = "Lagos State"
-    lga_of_residence: Optional[str] = "Ikeja"
-    country: Optional[str] = "Nigeria"
-    region: Optional[str] = "Lagos State"
-    city: Optional[str] = "Lagos"
+    state_of_residence: Optional[str] = None
+    lga_of_residence: Optional[str] = None
+    country: Optional[str] = None
+    region: Optional[str] = None
+    city: Optional[str] = None
     headline: Optional[str] = None
     bio: Optional[str] = None
     career_goals: Optional[str] = None
@@ -308,14 +387,25 @@ class FullProfile(BaseModel):
     onboarding_step: int = 1
 
     def get_skill_names(self) -> list[str]:
-        names = list(self.skills)
-        for sr in self.skill_records:
-            if sr.name and sr.name not in names:
-                names.append(sr.name)
+        names: list[str] = []
+        seen: set[str] = set()
+        for name in [*self.skills, *(sr.name for sr in self.skill_records)]:
+            key = " ".join(str(name or "").lower().split())
+            if key and key not in seen:
+                seen.add(key)
+                names.append(str(name).strip())
         return names
 
+# Personal identity fields persisted in DBProfile.personal_details_data.
+PERSONAL_DETAIL_FIELDS = (
+    "first_name", "middle_name", "surname", "alternative_email", "whatsapp_number",
+    "nationality", "state_of_origin", "lga_of_origin", "state_of_residence",
+    "lga_of_residence", "career_goals",
+)
+
 class ProfileUpdate(BaseModel):
-    display_name: Optional[str] = None
+    full_name: Optional[str] = Field(None, max_length=120)
+    display_name: Optional[str] = Field(None, max_length=80)
     username: Optional[str] = None
     first_name: Optional[str] = None
     middle_name: Optional[str] = None
@@ -346,7 +436,27 @@ class ProfileUpdate(BaseModel):
     reusable_vault: Optional[ReusableFormVault] = None
     preferences: Optional[InternshipPreferences] = None
     onboarding_completed: Optional[bool] = None
-    onboarding_step: Optional[int] = None
+    onboarding_step: Optional[int] = Field(None, ge=1, le=50)
+
+    _username = field_validator("username")(normalize_username)
+
+    @field_validator(
+        "headline", "phone", "whatsapp_number", "alternative_email", "nationality",
+        "state_of_origin", "lga_of_origin", "state_of_residence", "lga_of_residence",
+        "country", "region", "city", "first_name", "middle_name", "surname",
+    )
+    @classmethod
+    def _short_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and len(value) > 300:
+            raise ValueError("Value is too long (maximum 300 characters).")
+        return value
+
+    @field_validator("bio", "career_goals")
+    @classmethod
+    def _long_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and len(value) > 5000:
+            raise ValueError("Value is too long (maximum 5000 characters).")
+        return value
 
 # Opportunity & Application Form Assistance Schemas
 class Opportunity(BaseModel):
@@ -377,6 +487,14 @@ class Opportunity(BaseModel):
     discovered_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
+class MatchFactor(BaseModel):
+    factor: Literal["skills", "education", "location", "industry"]
+    weight: int
+    assessed: bool
+    score: float = Field(..., ge=0.0, le=1.0)
+    points: float
+    detail: str
+
 class MatchResult(BaseModel):
     opportunity_id: str
     overall_match_percentage: int
@@ -388,6 +506,12 @@ class MatchResult(BaseModel):
     warnings: list[str]
     explanation: str
     recommended_actions: list[str]
+    factors: list[MatchFactor] = []
+    data_coverage_percentage: int = 0
+    eligibility_disclaimer: str = (
+        "This is a profile-to-listing comparison, not an eligibility decision. "
+        "Only the employer can confirm eligibility."
+    )
     computed_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 class ApplicationFormField(BaseModel):
@@ -406,8 +530,39 @@ class FormPrepResult(BaseModel):
     completeness_percentage: int
 
 class ApplicationAnswer(BaseModel):
-    question: str
-    answer: str
+    question: str = Field(..., max_length=2000)
+    answer: str = Field(..., max_length=10000)
+
+USER_SETTABLE_DRAFT_STATUSES = {"Saved", "Preparing", "Missing information", "Ready for review"}
+POST_SUBMISSION_STATUSES = {"Interview", "Assessment", "Rejected", "Accepted"}
+
+class ApplicationUpdate(BaseModel):
+    """Fields a user may edit. Approval and submission state are server-controlled."""
+    model_config = ConfigDict(extra="forbid")
+
+    cover_letter: Optional[str] = Field(None, max_length=20000)
+    answers: Optional[list[ApplicationAnswer]] = Field(None, max_length=50)
+    cv_version: Optional[str] = Field(None, max_length=200)
+    attached_document_ids: Optional[list[str]] = Field(None, max_length=20)
+    notes: Optional[str] = Field(None, max_length=10000)
+    interview_date: Optional[str] = Field(None, max_length=40)
+    checklist: Optional[dict[str, bool]] = None
+    status: Optional[str] = Field(None, max_length=40)
+
+class ApprovalRequest(BaseModel):
+    confirmed: bool
+    # The hash of the content the user reviewed. Approval is refused if the stored
+    # application changed since the user loaded it (concurrent edit / stale tab).
+    content_hash: str = Field(..., min_length=64, max_length=64)
+
+class SuggestAnswerRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=2000)
+    opportunity_id: Optional[str] = Field(None, max_length=200)
+    # Accepted for backward compatibility; only display fields are read.
+    opportunity: Optional[dict[str, Any]] = None
+
+class GenerateSummaryRequest(BaseModel):
+    tone: str = Field("balanced", max_length=40)
 
 class Application(BaseModel):
     id: str
@@ -437,6 +592,8 @@ class Application(BaseModel):
     notes: str = ""
     deadline: str = ""
     submission_date: Optional[str] = None
+    submission_method: Optional[str] = None
+    opportunity_url: Optional[str] = None
     interview_date: Optional[str] = None
     version: int = 1
     content_hash: Optional[str] = None
@@ -452,7 +609,9 @@ class ApprovalRecord(BaseModel):
     content_hash: str
     user_confirmed: bool = True
     approved_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    approver_ip: str = "127.0.0.1"
+    approver_ip: Optional[str] = None
+
+    model_config = ConfigDict(from_attributes=True)
 
 class DocumentOut(BaseModel):
     id: str
@@ -464,5 +623,4 @@ class DocumentOut(BaseModel):
     provenance: str
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)

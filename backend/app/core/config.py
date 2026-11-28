@@ -1,6 +1,6 @@
 import os
 from urllib.parse import urlsplit
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "SavemyIT API"
@@ -106,9 +106,7 @@ class Settings(BaseSettings):
             raise ValueError("CRITICAL STARTUP ERROR: CORS_ORIGINS must contain only HTTPS origins in production.")
         self.db_url
 
-    class Config:
-        env_file = ".env"
-        extra = "ignore"
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 settings = Settings()
 

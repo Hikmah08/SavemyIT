@@ -285,8 +285,31 @@ def test_approval_and_tamper_invalidation_invariant():
     assert "add a specific, accurate example" in app_res.json()["answers"][1]["answer"].lower()
     app_id = app_res.json()["id"]
 
-    # Approve
-    appr_res = client.post(f"/api/v1/approvals/{app_id}/approve", json={"confirmed": True}, headers=headers)
+    # A draft that still contains placeholders cannot be approved.
+    draft_appr = client.post(
+        f"/api/v1/approvals/{app_id}/approve",
+        json={"confirmed": True, "content_hash": app_res.json()["content_hash"]},
+        headers=headers,
+    )
+    assert draft_appr.status_code == 400
+    assert "placeholder" in draft_appr.json()["detail"].lower()
+
+    # The user replaces the placeholders with their own words.
+    completed = client.put(f"/api/v1/applications/{app_id}", json={
+        "cover_letter": "Dear Hiring Team,\n\nI am applying for this internship.\n\nSincerely,\nSecurity Candidate",
+        "answers": [
+            {"question": "Why are you interested?", "answer": "I want hands-on experience in this field."},
+            {"question": "What relevant experience do you bring?", "answer": "A university group project."},
+        ],
+    }, headers=headers)
+    assert completed.status_code == 200
+
+    # Approve the reviewed version
+    appr_res = client.post(
+        f"/api/v1/approvals/{app_id}/approve",
+        json={"confirmed": True, "content_hash": completed.json()["content_hash"]},
+        headers=headers,
+    )
     assert appr_res.status_code == 200
     assert appr_res.json()["status"] == "success"
 

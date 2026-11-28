@@ -18,6 +18,9 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     to_encode.update({"exp": expire})
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
+SESSION_COOKIE_NAME = "savemyit_session"
+
+
 def get_current_user(
     request: Request,
     token: Optional[str] = Depends(oauth2_scheme),
@@ -27,7 +30,7 @@ def get_current_user(
     # 2. Try HttpOnly Cookie
     actual_token = token
     if not actual_token:
-        cookie_token = request.cookies.get("savemyit_session")
+        cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
         if cookie_token and (
             request.method not in {"GET", "HEAD", "OPTIONS"}
             and request.headers.get("origin") not in settings.CORS_ORIGINS
@@ -45,18 +48,24 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     try:
-        payload = jwt.decode(actual_token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        user_id: str = payload.get("sub")
-        if user_id is None:
+        payload = jwt.decode(
+            actual_token,
+            settings.SECRET_KEY,
+            algorithms=[settings.ALGORITHM],
+            options={"require": ["exp", "sub"]},
+        )
+        user_id = payload.get("sub")
+        if not isinstance(user_id, str) or not user_id:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid token payload."
             )
-    except jwt.PyJWTError:
+    except jwt.PyJWTError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Session has expired or is invalid. Please sign in again."
-        )
+            detail="Session has expired or is invalid. Please sign in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
 
     user = db.query(DBUser).filter(DBUser.id == user_id).first()
     if user is None:
@@ -75,3 +84,17 @@ def get_current_user(
             detail="User account is deactivated."
         )
     return user
+
+
+def get_optional_user(
+    request: Request,
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> Optional[DBUser]:
+    """Resolve the signed-in user for public endpoints that personalise their output."""
+    if not token and not request.cookies.get(SESSION_COOKIE_NAME):
+        return None
+    try:
+        return get_current_user(request, token, db)
+    except HTTPException:
+        return None
