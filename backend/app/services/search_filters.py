@@ -84,3 +84,23 @@ def discipline_matches(searchable_text: object, discipline: str | None, *, disci
         return True
     text = _norm(searchable_text)
     return any(_has_word(text, keyword) for keyword in discipline_keywords(discipline or ""))
+
+
+STUDENT_CATEGORIES = {"internship", "siwes / industrial training"}
+
+
+def query_matches(searchable_text: object, query: str | None) -> bool:
+    """Every word of the query must appear somewhere in the listing (any order).
+
+    "software intern" matches a listing mentioning "Software" and "Internship"; the
+    old behaviour required the whole phrase verbatim and found nothing.
+    """
+    words = re.findall(r"[a-z0-9+#.]+", _norm(query))
+    if not words:
+        return True
+    text = _norm(searchable_text)
+    return all(word in text for word in words)
+
+
+def is_student_listing(category: object) -> bool:
+    return _norm(category) in STUDENT_CATEGORIES

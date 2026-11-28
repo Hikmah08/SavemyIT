@@ -7,7 +7,7 @@ from app.models.db_models import get_db, DBUser
 from app.models.schemas import Opportunity
 from app.repositories.database import repo
 from app.services.opportunity_mapping import opportunity_to_schema
-from app.services.search_filters import discipline_matches, location_matches
+from app.services.search_filters import discipline_matches, location_matches, query_matches
 from app.services.opportunity_discovery import (
     OpportunityDiscoveryService,
     calculate_four_month_cutoff,
@@ -120,7 +120,7 @@ async def list_opportunities(
                     *item["preferred_skills"],
                 ]
             ).lower()
-            if query_str.lower() not in searchable:
+            if not query_matches(searchable, query_str):
                 continue
         if not location_matches(item["location"], item["is_remote"], loc_val):
             continue

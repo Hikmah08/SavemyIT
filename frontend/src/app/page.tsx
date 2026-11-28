@@ -177,10 +177,14 @@ export default function SavemyITApp() {
   // Search state
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedDiscipline, setSelectedDiscipline] = useState("All Disciplines");
-  const [locationFilter, setLocationFilter] = useState("");
   const [selectedCountry, setSelectedCountry] = useState<string>("");
   const [selectedRegion, setSelectedRegion] = useState<string>("");
   const [selectedCity, setSelectedCity] = useState<string>("");
+  const [prefCountry, setPrefCountry] = useState<string>("");
+  const [prefRegion, setPrefRegion] = useState<string>("");
+  const [prefCity, setPrefCity] = useState<string>("");
+  const searchRequestRef = useRef(0);
+  const filtersInitialisedRef = useRef(false);
   const [geoStatus, setGeoStatus] = useState<string>("");
   const [searchLoading, setSearchLoading] = useState<boolean>(false);
   const [opportunitiesLoading, setOpportunitiesLoading] = useState<boolean>(true);
@@ -312,31 +316,57 @@ export default function SavemyITApp() {
       });
   }, [loadUserData]);
 
-  const handleSearchOpportunities = async () => {
+  // Server-side inputs. Switching between "open" / "evergreen" only filters what is
+  // already loaded; "closed", "all" and "unverified" need different data from the API.
+  const searchLocation = selectedCity || selectedRegion || selectedCountry;
+  const needsClosed = availabilityFilter === "closed";
+  const needsUnverified = availabilityFilter === "all" || availabilityFilter === "unverified";
+
+  const runOpportunitySearch = useCallback(async (announce: boolean) => {
+    const requestId = ++searchRequestRef.current;
     setSearchLoading(true);
     setOpportunityError(null);
     setOpportunitiesLoading(true);
     try {
       const results = await fetchOpportunities({
-        query: searchQuery,
-        location: locationFilter || selectedCity || selectedRegion || selectedCountry,
+        query: searchQuery.trim(),
+        location: searchLocation,
         industry: selectedDiscipline === "All Disciplines" ? "" : selectedDiscipline,
         include_live: true,
         undergraduate_only: undergraduateOnly,
-        include_closed: availabilityFilter === "closed",
-        include_unverified: availabilityFilter === "all" || availabilityFilter === "unverified"
+        include_closed: needsClosed,
+        include_unverified: needsUnverified
       });
+      // A slower, older request must never overwrite the results of a newer one.
+      if (requestId !== searchRequestRef.current) return;
       setOpportunities(results);
       setLastSearchTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-      showToast(`Search completed: ${results.length} opportunities discovered.`);
+      if (announce) showToast(`Search completed: ${results.length} listing${results.length === 1 ? "" : "s"} found.`);
     } catch (err: unknown) {
+      if (requestId !== searchRequestRef.current) return;
       setOpportunityError("The live sources could not be reached. Try again in a moment.");
-      showToast(`Error executing opportunity search: ${getErrorMessage(err, "Unknown error")}`, "error");
+      if (announce) showToast(`Error executing opportunity search: ${getErrorMessage(err, "Unknown error")}`, "error");
     } finally {
-      setSearchLoading(false);
-      setOpportunitiesLoading(false);
+      if (requestId === searchRequestRef.current) {
+        setSearchLoading(false);
+        setOpportunitiesLoading(false);
+      }
     }
-  };
+  }, [searchQuery, searchLocation, selectedDiscipline, undergraduateOnly, needsClosed, needsUnverified, showToast]);
+
+  const handleSearchOpportunities = () => runOpportunitySearch(true);
+
+  // Apply filters as soon as they change (typing is debounced). The first run is
+  // skipped because loadUserData already fetched the default results.
+  useEffect(() => {
+    if (!user) return;
+    if (!filtersInitialisedRef.current) {
+      filtersInitialisedRef.current = true;
+      return;
+    }
+    const timer = setTimeout(() => void runOpportunitySearch(false), 400);
+    return () => clearTimeout(timer);
+  }, [user, runOpportunitySearch]);
 
   const visibleOpportunities = opportunities.filter((opportunity) =>
     availabilityFilter === "all" ||
@@ -344,20 +374,16 @@ export default function SavemyITApp() {
     getAvailabilityStatus(opportunity) === availabilityFilter
   );
 
+  // Resetting the filters triggers the automatic search above.
   const handleClearFilters = () => {
     setSearchQuery("");
-    setLocationFilter("");
     setSelectedCountry("");
     setSelectedRegion("");
     setSelectedCity("");
     setSelectedDiscipline("All Disciplines");
     setAvailabilityFilter("verified");
+    setUndergraduateOnly(true);
     setOpportunityError(null);
-    setOpportunitiesLoading(true);
-    fetchOpportunities({ include_live: true, undergraduate_only: undergraduateOnly, include_unverified: false })
-      .then(setOpportunities)
-      .catch(() => setOpportunityError("The live sources could not be reached. Try again in a moment."))
-      .finally(() => setOpportunitiesLoading(false));
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -461,6 +487,8 @@ export default function SavemyITApp() {
     setExtractedReview(null);
     setActiveTab("dashboard");
     setAuthPassword("");
+    filtersInitialisedRef.current = false;
+    searchRequestRef.current += 1; // discard any search still in flight for the previous user
     showToast("Signed out of all sessions.");
   };
 
@@ -483,7 +511,6 @@ export default function SavemyITApp() {
         setSelectedCountry(nearest.country);
         setSelectedRegion(nearest.region);
         setSelectedCity(nearest.city);
-        setLocationFilter(nearest.city);
         setGeoStatus(`Nearest supported city: ${nearest.city}, ${nearest.country} (about ${Math.round(nearest.distanceKm)} km away). Change it below if this is wrong.`);
         showToast(`Location set to ${nearest.city}.`);
       },
@@ -499,18 +526,32 @@ export default function SavemyITApp() {
     setSelectedCountry(c);
     setSelectedRegion("");
     setSelectedCity("");
-    setLocationFilter(c);
   };
 
   const handleRegionChange = (r: string) => {
     setSelectedRegion(r);
     setSelectedCity("");
-    setLocationFilter(r);
   };
 
   const handleCityChange = (city: string) => {
     setSelectedCity(city);
-    setLocationFilter(city);
+  };
+
+  // The Internship Preferences tab keeps its own selection; it used to share (and
+  // silently change) the Opportunity Finder's location filter.
+  const handlePrefCountryChange = (c: string) => {
+    setPrefCountry(c);
+    setPrefRegion("");
+    setPrefCity("");
+  };
+
+  const handlePrefRegionChange = (r: string) => {
+    setPrefRegion(r);
+    setPrefCity("");
+  };
+
+  const handlePrefCityChange = (city: string) => {
+    setPrefCity(city);
   };
 
   const loadAssessment = useCallback(async (oppId: string) => {
@@ -729,11 +770,11 @@ export default function SavemyITApp() {
   };
 
   const handleAddPreferredLocation = async () => {
-    if (!profile || !selectedCountry) return;
+    if (!profile || !prefCountry) return;
     const newLoc = {
-      country: selectedCountry,
-      region: selectedRegion || undefined,
-      city: selectedCity || undefined
+      country: prefCountry,
+      region: prefRegion || undefined,
+      city: prefCity || undefined
     };
     const existing = profile?.preferences?.locations || [];
     const isDup = existing.some((location) => location.country === newLoc.country && location.city === newLoc.city);
@@ -744,12 +785,12 @@ export default function SavemyITApp() {
     const updatedPrefs = {
       ...profile.preferences,
       locations: [...existing, newLoc],
-      preferred_cities: selectedCity ? Array.from(new Set([...(profile.preferences?.preferred_cities || []), selectedCity])) : profile.preferences?.preferred_cities
+      preferred_cities: prefCity ? Array.from(new Set([...(profile.preferences?.preferred_cities || []), prefCity])) : profile.preferences?.preferred_cities
     };
     try {
       const res = await updateProfile({ preferences: updatedPrefs });
       setProfile(res);
-      showToast(`Added ${selectedCity || selectedCountry} to preferred locations.`);
+      showToast(`Added ${prefCity || prefCountry} to preferred locations.`);
     } catch (err: unknown) {
       showToast(getErrorMessage(err, "Could not save the location."), "error");
     }
@@ -1841,8 +1882,9 @@ export default function SavemyITApp() {
                 {/* Dependent Cascading Location Dropdowns */}
                 <div className="grid grid-cols-3 gap-3">
                   <div>
-                    <label className="text-[11px] font-semibold text-muted block mb-1">Country</label>
+                    <label htmlFor="finder-country" className="text-[11px] font-semibold text-muted block mb-1">Country</label>
                     <select
+                      id="finder-country"
                       value={selectedCountry}
                       onChange={(e) => handleCountryChange(e.target.value)}
                       className={`w-full px-3 py-1.5 border rounded-lg text-xs ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
@@ -1855,8 +1897,9 @@ export default function SavemyITApp() {
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-semibold text-muted block mb-1">State / Region</label>
+                    <label htmlFor="finder-region" className="text-[11px] font-semibold text-muted block mb-1">State / Region</label>
                     <select
+                      id="finder-region"
                       value={selectedRegion}
                       disabled={!selectedCountry}
                       onChange={(e) => handleRegionChange(e.target.value)}
@@ -1871,8 +1914,9 @@ export default function SavemyITApp() {
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-semibold text-muted block mb-1">City</label>
+                    <label htmlFor="finder-city" className="text-[11px] font-semibold text-muted block mb-1">City</label>
                     <select
+                      id="finder-city"
                       value={selectedCity}
                       disabled={!selectedRegion}
                       onChange={(e) => handleCityChange(e.target.value)}
@@ -2162,8 +2206,9 @@ export default function SavemyITApp() {
                 <p className="text-xs font-bold text-muted">Add Preferred Location:</p>
                 <div className="grid grid-cols-3 gap-3">
                   <select
-                    value={selectedCountry}
-                    onChange={(e) => handleCountryChange(e.target.value)}
+                    value={prefCountry}
+                    aria-label="Preferred country"
+                    onChange={(e) => handlePrefCountryChange(e.target.value)}
                     className={`px-3 py-1.5 border rounded text-xs ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}
                   >
                     <option value="">Select Country</option>
@@ -2173,28 +2218,30 @@ export default function SavemyITApp() {
                   </select>
 
                   <select
-                    value={selectedRegion}
-                    disabled={!selectedCountry}
-                    onChange={(e) => handleRegionChange(e.target.value)}
+                    value={prefRegion}
+                    disabled={!prefCountry}
+                    aria-label="Preferred state or region"
+                    onChange={(e) => handlePrefRegionChange(e.target.value)}
                     className={`px-3 py-1.5 border rounded text-xs disabled:opacity-50 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}
                   >
                     <option value="">Select State / Region</option>
-                    {selectedCountry &&
-                      Object.keys(locationTree[selectedCountry] || {}).map((r) => (
+                    {prefCountry &&
+                      Object.keys(locationTree[prefCountry] || {}).map((r) => (
                         <option key={r} value={r}>{r}</option>
                       ))}
                   </select>
 
                   <select
-                    value={selectedCity}
-                    disabled={!selectedRegion}
-                    onChange={(e) => handleCityChange(e.target.value)}
+                    value={prefCity}
+                    disabled={!prefRegion}
+                    aria-label="Preferred city"
+                    onChange={(e) => handlePrefCityChange(e.target.value)}
                     className={`px-3 py-1.5 border rounded text-xs disabled:opacity-50 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}
                   >
                     <option value="">Select City</option>
-                    {selectedCountry &&
-                      selectedRegion &&
-                      (locationTree[selectedCountry]?.[selectedRegion] || []).map((city: string) => (
+                    {prefCountry &&
+                      prefRegion &&
+                      (locationTree[prefCountry]?.[prefRegion] || []).map((city: string) => (
                         <option key={city} value={city}>{city}</option>
                       ))}
                   </select>

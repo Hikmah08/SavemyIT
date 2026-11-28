@@ -8,7 +8,9 @@ import logging
 import httpx
 import os
 from app.services.brave_discovery import fetch_brave_verified_listings
-from app.services.search_filters import discipline_matches, location_matches
+from app.services.search_filters import (
+    discipline_matches, is_student_listing, location_matches, query_matches,
+)
 from app.services.employer_sources import (
     canonicalize_url,
     fetch_chevron_listings,
@@ -186,13 +188,20 @@ class OpportunityDiscoveryService:
                     str(employer_record.get(field) or "")
                     for field in ("title", "organization", "location", "industry", "description")
                 ).lower()
-                if q and q not in searchable:
+                if not query_matches(searchable, q):
+                    continue
+                if undergraduate_only and not is_student_listing(employer_record.get("category")):
+                    # Career portals and non-internship vacancies are not student placements.
                     continue
                 if not location_matches(employer_record.get("location"), employer_record.get("is_remote", False), loc):
                     continue
-                if not discipline_matches(
-                    searchable, ind, discipline_neutral=availability.startswith("evergreen_")
-                ):
+                # SIWES schemes and general careers portals are open across disciplines;
+                # discipline-specific programmes (e.g. engineering internships) are not.
+                # Only programme/portal pages qualify, never a specific vacancy.
+                discipline_neutral = availability.startswith("evergreen_") and str(
+                    employer_record.get("category", "")
+                ).lower() in {"siwes / industrial training", "career portal"}
+                if not discipline_matches(searchable, ind, discipline_neutral=discipline_neutral):
                     continue
                 if cat and cat not in {"all categories", "all"} and cat not in str(employer_record.get("category", "")).lower():
                     continue
@@ -258,11 +267,17 @@ class OpportunityDiscoveryService:
                             < four_month_cutoff
                         ):
                             continue
-                        if q and q not in text:
+                        if not query_matches(f"{text} {organization} {item_location}", q):
                             continue
-                        if not item.get("remote", False) and not location_matches(item_location, False, loc):
+                        # Remote job-board posts do not state Nigeria eligibility, so "remote"
+                        # only satisfies an explicit Remote filter, not a place filter.
+                        if not location_matches(item_location, bool(item.get("remote", False)), loc):
                             continue
-                        if not discipline_matches(text, ind, discipline_neutral=False):
+                        # Match the discipline on the title and tags; long job-board
+                        # descriptions mention words like "law" in legal boilerplate.
+                        if not discipline_matches(
+                            f"{title} {' '.join(map(str, tags))}", ind, discipline_neutral=False
+                        ):
                             continue
 
                         category_name = (
