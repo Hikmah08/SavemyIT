@@ -283,7 +283,12 @@ async def fetch_evergreen_employer_pages(client: httpx.AsyncClient) -> list[dict
             "organization": "Shell Nigeria",
             "source_url": SHELL_SIWES_URL,
             "application_url": SHELL_SIWES_APPLICATION_URL,
-            "needles": ("student industrial training", "siwes", "nigerian students"),
+            # Shell now renders this page client-side, so the server HTML may contain only
+            # the title. The title is enough to confirm the programme page exists; the
+            # eligibility details below are only shown when the page text confirms them.
+            "needles": ("student industrial training", "siwes"),
+            "detail_needles": ("nigerian students",),
+            "unconfirmed_description": "Shell Nigeria's official SIWES programme page is live, but its eligibility details could not be read automatically. Check the page for current eligibility, intake window and closing date before applying.",
             "status": "evergreen_program",
             "category": "SIWES / Industrial Training",
             "description": "Shell's official SIWES page publishes programme information and an application form for Nigerian undergraduate students. The page does not state the current intake window or a closing date; confirm the current cycle with Shell before applying.",
@@ -352,6 +357,7 @@ async def fetch_evergreen_employer_pages(client: httpx.AsyncClient) -> list[dict
             body = _plain_text(response.text).lower()
             if not all(needle in body for needle in source["needles"]):
                 return None
+            details_confirmed = all(needle in body for needle in source.get("detail_needles", ()))
             return {
                 "id": source["id"],
                 "title": source["title"],
@@ -363,14 +369,14 @@ async def fetch_evergreen_employer_pages(client: httpx.AsyncClient) -> list[dict
                 "industry": "Not specified by source",
                 "category": source["category"],
                 "employment_type": "Not specified by source",
-                "eligible_levels": source["eligible_levels"],
+                "eligible_levels": source["eligible_levels"] if details_confirmed else [],
                 "duration": source.get("duration"),
                 "compensation": None,
                 "publication_date": None,
                 "deadline": "Not provided by source",
                 "url": canonicalize_url(source["application_url"]),
-                "description": source["description"],
-                "requirements": source.get("requirements", []),
+                "description": source["description"] if details_confirmed else source["unconfirmed_description"],
+                "requirements": source.get("requirements", []) if details_confirmed else [],
                 "preferred_skills": [],
                 "source": f"{source['organization']} Official Careers",
                 "source_type": "Official Employer",
