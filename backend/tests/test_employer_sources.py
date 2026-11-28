@@ -188,6 +188,38 @@ def test_shell_record_keeps_info_source_separate_from_application_form():
     assert shell["discovery_metadata"]["original_post_url"] == SHELL_SIWES_URL
 
 
+def _shell_record(page_text: str):
+    class FakeClient:
+        async def get(self, url):
+            body = page_text if "shell.com.ng" in url else ""
+            return SimpleNamespace(text=body, url=url, raise_for_status=lambda: None)
+
+    records = asyncio.run(fetch_evergreen_employer_pages(FakeClient()))
+    return next((r for r in records if r["id"] == "shell_ng_siwes"), None)
+
+
+def test_shell_title_only_page_is_listed_without_unconfirmed_eligibility():
+    # Shell's page is client-rendered; the server HTML carries only the title.
+    shell = _shell_record(
+        "<title>Shell Nigeria Student Industrial Training and Internship Programme (SIWES) | Shell Nigeria</title>"
+    )
+    assert shell is not None
+    assert shell["discovery_metadata"]["availability_status"] == "evergreen_program"
+    assert shell["requirements"] == []
+    assert shell["eligible_levels"] == []
+    assert "could not be read automatically" in shell["description"]
+
+
+def test_shell_details_shown_only_when_page_confirms_them():
+    shell = _shell_record("Student Industrial Training SIWES for Nigerian students")
+    assert shell["eligible_levels"] == ["Undergraduate"]
+    assert any("CGPA" in r for r in shell["requirements"])
+
+
+def test_shell_page_without_siwes_programme_is_not_listed():
+    assert _shell_record("Shell Nigeria careers home") is None
+
+
 def test_unverified_external_listings_are_opt_in(monkeypatch):
     internship = {
         "title": "Remote Undergraduate Internship",
