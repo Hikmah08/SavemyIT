@@ -521,6 +521,7 @@ class ApplicationFormField(BaseModel):
     source_provenance: str
     is_required: bool = True
     is_missing: bool = False
+    input_type: Literal["text", "email", "tel", "url", "year", "date", "textarea"] = "text"
 
 class FormPrepResult(BaseModel):
     opportunity_id: str
@@ -548,6 +549,9 @@ class ApplicationUpdate(BaseModel):
     interview_date: Optional[str] = Field(None, max_length=40)
     checklist: Optional[dict[str, bool]] = None
     status: Optional[str] = Field(None, max_length=40)
+    # The application form's field values (field_name -> value), edited by the user or
+    # filled from their profile. Covered by the approval hash.
+    form_fields: Optional[dict[str, str]] = Field(None, max_length=40)
 
 class ApprovalRequest(BaseModel):
     confirmed: bool
@@ -576,6 +580,7 @@ class Application(BaseModel):
     cv_recommendations: list[str] = []
     answers: list[ApplicationAnswer] = []
     attached_document_ids: list[str] = []
+    form_fields: dict[str, str] = {}
     checklist: dict[str, bool] = Field(default_factory=lambda: {
         "opportunity_reviewed": True,
         "eligibility_checked": False,

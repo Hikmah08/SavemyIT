@@ -27,7 +27,8 @@ import {
   Eye,
   EyeOff,
   Link,
-  Download
+  Download,
+  X
 } from "lucide-react";
 import {
   fetchCurrentUser,
@@ -52,6 +53,7 @@ import {
   deleteDocument,
   downloadDocument,
   fetchUserDocuments,
+  fetchApplicationAutofill,
   ApiError,
   DOCUMENT_TYPES,
   ApplicationAnswer,
@@ -78,7 +80,10 @@ import {
   SOCIAL_PLATFORM_OPTIONS,
 } from "../services/api";
 import Modal from "../components/Modal";
+import { Badge, ChipButton, type BadgeTone } from "../components/Badge";
 import MatchAssessment from "../components/MatchAssessment";
+import ApplicationForm from "../components/ApplicationForm";
+import { type FormFieldDefinition, normaliseFormValues, validateForm } from "../lib/applicationForm";
 import { findNearestSupportedCity } from "../lib/geo";
 import { computeProfileCompleteness } from "../lib/profileCompleteness";
 
@@ -86,6 +91,21 @@ const PLACEHOLDER_PATTERN = /\[(?:Add|Insert|Your)\b[^\]]*\]/i;
 
 function hasPlaceholders(app: ApplicationRecord): boolean {
   return PLACEHOLDER_PATTERN.test(app.cover_letter || "") || (app.answers || []).some((a) => PLACEHOLDER_PATTERN.test(a.answer || ""));
+}
+
+const PROFICIENCY_TONES: Record<string, BadgeTone> = {
+  Expert: "info",
+  Advanced: "info",
+  Intermediate: "accent",
+  Beginner: "neutral",
+};
+
+function applicationStatusTone(app: ApplicationRecord): BadgeTone {
+  if (app.status === "Submitted") return "success";
+  if (app.is_approved) return "accent";
+  if (["Rejected", "Withdrawn"].includes(app.status)) return "danger";
+  if (["Interview", "Assessment", "Accepted"].includes(app.status)) return "info";
+  return "neutral";
 }
 
 function applicationStatusLabel(app: ApplicationRecord): string {
@@ -121,6 +141,38 @@ const availabilityLabels: Record<string, string> = {
 type OpportunitySummary = {
   discovery_metadata?: { availability_status?: string } | null;
 };
+
+const TAB_TITLES: Record<string, string> = {
+  dashboard: "Dashboard",
+  profile: "Professional Identity",
+  opportunities: "Opportunity Finder",
+  "opportunity-detail": "Opportunity Details",
+  preferences: "Internship Preferences",
+  documents: "Document Vault",
+  applications: "Application Studio",
+  "application-studio": "Application Studio",
+  safety: "Approval & Safety Gate",
+  settings: "Settings",
+};
+
+const AVAILABILITY_TONES: Record<string, BadgeTone> = {
+  open: "success",
+  evergreen_program: "info",
+  evergreen_portal: "info",
+  closed: "warning",
+  unverified: "neutral",
+};
+
+function isSpecified(value: string | null | undefined): value is string {
+  const v = (value || "").trim().toLowerCase();
+  return Boolean(v) && v !== "not specified by source" && v !== "not provided by source";
+}
+
+function formatDeadline(deadline: string | null | undefined): string {
+  if (!deadline || !/^\d{4}-\d{2}-\d{2}/.test(deadline)) return "No deadline stated";
+  const date = new Date(`${deadline.slice(0, 10)}T00:00:00`);
+  return `Closes ${date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}`;
+}
 
 function getAvailabilityStatus(opportunity: OpportunitySummary | null | undefined): string {
   const status = opportunity?.discovery_metadata?.availability_status;
@@ -197,6 +249,8 @@ export default function SavemyITApp() {
   const [docUploadType, setDocUploadType] = useState<string>("cv");
   const [docBusy, setDocBusy] = useState<string | null>(null);
   const [appSaving, setAppSaving] = useState(false);
+  const [formDefs, setFormDefs] = useState<FormFieldDefinition[] | null>(null);
+  const [formDefsError, setFormDefsError] = useState<string | null>(null);
   const [approvalPending, setApprovalPending] = useState<string | null>(null);
 
   // Settings State
@@ -355,6 +409,10 @@ export default function SavemyITApp() {
   }, [searchQuery, searchLocation, selectedDiscipline, undergraduateOnly, needsClosed, needsUnverified, showToast]);
 
   const handleSearchOpportunities = () => runOpportunitySearch(true);
+  const filtersActive = Boolean(
+    searchQuery.trim() || searchLocation || selectedDiscipline !== "All Disciplines" ||
+    availabilityFilter !== "verified" || !undergraduateOnly
+  );
 
   // Apply filters as soon as they change (typing is debounced). The first run is
   // skipped because loadUserData already fetched the default results.
@@ -634,9 +692,20 @@ export default function SavemyITApp() {
   };
 
   const handleSaveApplication = async (app: ApplicationRecord) => {
+    const formValues = app.form_fields || {};
+    const formErrors = formDefs ? validateForm(formValues, formDefs) : {};
+    if (Object.keys(formErrors).length) {
+      showToast(`Fix the highlighted application form fields before saving (${Object.keys(formErrors).length}).`, "error");
+      document.getElementById(`form-field-${Object.keys(formErrors)[0]}`)?.focus();
+      return;
+    }
     setAppSaving(true);
     try {
-      const updated = await updateApplication(app.id, { cover_letter: app.cover_letter, answers: app.answers });
+      const updated = await updateApplication(app.id, {
+        cover_letter: app.cover_letter,
+        answers: app.answers,
+        form_fields: normaliseFormValues(formValues),
+      });
       await refreshApplications(updated.id);
       showToast(
         updated.is_approved
@@ -651,6 +720,27 @@ export default function SavemyITApp() {
       setAppSaving(false);
     }
   };
+
+  // Load the application form's field definitions whenever a different draft is opened.
+  const selectedAppId = selectedApp?.id ?? null;
+  useEffect(() => {
+    if (!selectedAppId) return;
+    let cancelled = false;
+    fetchApplicationAutofill(selectedAppId)
+      .then((result) => {
+        if (cancelled) return;
+        setFormDefs(result.mapped_fields);
+        setFormDefsError(null);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setFormDefsError(getErrorMessage(err, "The application form could not be loaded."));
+      });
+    return () => {
+      cancelled = true;
+      setFormDefs(null);
+      setFormDefsError(null);
+    };
+  }, [selectedAppId]);
 
   const updateSelectedAnswer = (index: number, answer: string) => {
     if (!selectedApp) return;
@@ -1008,18 +1098,19 @@ export default function SavemyITApp() {
   };
 
   const socialConnectionStateBadge = (state: string) => {
-    const map: Record<string, { label: string; cls: string }> = {
-      link_added: { label: "Link Added", cls: "bg-surface-inset text-muted" },
-      awaiting_permission: { label: "Awaiting Permission", cls: "bg-warning-soft text-warning" },
-      connected: { label: "Connected", cls: "bg-success-soft text-success" },
-      analysis_complete: { label: "Analysis Complete", cls: "bg-info/10 text-info" },
-      expired: { label: "Expired", cls: "bg-danger-soft text-danger" },
-      unavailable: { label: "Unavailable", cls: "bg-surface-inset text-muted" },
-      disconnected: { label: "Disconnected", cls: "bg-surface-inset text-muted" }
+    const map: Record<string, { label: string; tone: BadgeTone }> = {
+      link_added: { label: "Link added", tone: "neutral" },
+      awaiting_permission: { label: "Awaiting permission", tone: "warning" },
+      connected: { label: "Connected", tone: "success" },
+      analysis_complete: { label: "Analysis complete", tone: "info" },
+      expired: { label: "Expired", tone: "danger" },
+      unavailable: { label: "Unavailable", tone: "neutral" },
+      disconnected: { label: "Disconnected", tone: "neutral" }
     };
-    const info = map[state] || { label: state, cls: "bg-surface-inset text-muted" };
-    return <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${info.cls}`}>{info.label}</span>;
+    const info = map[state] || { label: state, tone: "neutral" as BadgeTone };
+    return <Badge tone={info.tone} dot>{info.label}</Badge>;
   };
+
 
   // Auth screen if not logged in
   if (!user) {
@@ -1104,14 +1195,14 @@ export default function SavemyITApp() {
                       if (authError) setAuthError(null);
                     }}
                     placeholder="••••••••"
-                    className={`w-full px-3.5 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
+                    className={`w-full pl-3.5 pr-11 py-2 border rounded-lg text-sm ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-surface border-ui-border"}`}
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
                     aria-label={showPassword ? "Hide password" : "Show password"}
                     aria-pressed={showPassword}
-                    className="absolute right-3 top-2.5 text-muted hover:text-muted"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-md text-muted hover:text-foreground"
                   >
                     {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                   </button>
@@ -1339,7 +1430,7 @@ export default function SavemyITApp() {
               </div>
               <div>
                 <span className="font-bold text-lg tracking-tight block">SavemyIT</span>
-                <span className="text-[11px] text-accent-text uppercase font-semibold tracking-wider">Application Agent</span>
+                <span className="text-[11px] text-on-accent/70 uppercase font-semibold tracking-wider">Application Agent</span>
               </div>
             </div>
             <button
@@ -1347,7 +1438,7 @@ export default function SavemyITApp() {
               onClick={toggleTheme}
               title="Toggle Theme"
               aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-              className="p-1.5 rounded-lg text-muted hover:text-foreground transition"
+              className="p-1.5 rounded-lg text-on-accent/70 hover:text-on-accent hover:bg-sidebar-hover transition"
             >
               {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
             </button>
@@ -1358,7 +1449,7 @@ export default function SavemyITApp() {
               onClick={() => setActiveTab("dashboard")}
               aria-current={activeTab === "dashboard" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "dashboard" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
+                activeTab === "dashboard" ? "bg-accent text-on-accent" : "text-on-accent/75 hover:bg-sidebar-hover hover:text-on-accent"
               }`}
             >
               <LayoutDashboard size={18} />
@@ -1369,7 +1460,7 @@ export default function SavemyITApp() {
               onClick={() => setActiveTab("profile")}
               aria-current={activeTab === "profile" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "profile" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
+                activeTab === "profile" ? "bg-accent text-on-accent" : "text-on-accent/75 hover:bg-sidebar-hover hover:text-on-accent"
               }`}
             >
               <User size={18} />
@@ -1380,7 +1471,7 @@ export default function SavemyITApp() {
               onClick={() => setActiveTab("opportunities")}
               aria-current={activeTab === "opportunities" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "opportunities" || activeTab === "opportunity-detail" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
+                activeTab === "opportunities" || activeTab === "opportunity-detail" ? "bg-accent text-on-accent" : "text-on-accent/75 hover:bg-sidebar-hover hover:text-on-accent"
               }`}
             >
               <Compass size={18} />
@@ -1391,7 +1482,7 @@ export default function SavemyITApp() {
               onClick={() => setActiveTab("preferences")}
               aria-current={activeTab === "preferences" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "preferences" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
+                activeTab === "preferences" ? "bg-accent text-on-accent" : "text-on-accent/75 hover:bg-sidebar-hover hover:text-on-accent"
               }`}
             >
               <MapPin size={18} />
@@ -1402,7 +1493,7 @@ export default function SavemyITApp() {
               onClick={() => setActiveTab("documents")}
               aria-current={activeTab === "documents" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "documents" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
+                activeTab === "documents" ? "bg-accent text-on-accent" : "text-on-accent/75 hover:bg-sidebar-hover hover:text-on-accent"
               }`}
             >
               <FileText size={18} />
@@ -1413,7 +1504,7 @@ export default function SavemyITApp() {
               onClick={() => setActiveTab("applications")}
               aria-current={activeTab === "applications" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "applications" || activeTab === "application-studio" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
+                activeTab === "applications" || activeTab === "application-studio" ? "bg-accent text-on-accent" : "text-on-accent/75 hover:bg-sidebar-hover hover:text-on-accent"
               }`}
             >
               <Briefcase size={18} />
@@ -1424,7 +1515,7 @@ export default function SavemyITApp() {
               onClick={() => setActiveTab("safety")}
               aria-current={activeTab === "safety" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "safety" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
+                activeTab === "safety" ? "bg-accent text-on-accent" : "text-on-accent/75 hover:bg-sidebar-hover hover:text-on-accent"
               }`}
             >
               <ShieldCheck size={18} />
@@ -1435,7 +1526,7 @@ export default function SavemyITApp() {
               onClick={() => setActiveTab("settings")}
               aria-current={activeTab === "settings" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === "settings" ? "bg-accent text-on-accent" : "text-muted hover:bg-sidebar-hover"
+                activeTab === "settings" ? "bg-accent text-on-accent" : "text-on-accent/75 hover:bg-sidebar-hover hover:text-on-accent"
               }`}
             >
               <Settings size={18} />
@@ -1451,8 +1542,8 @@ export default function SavemyITApp() {
               {userInitials}
             </div>
             <div className="truncate text-xs">
-              <p className="font-semibold text-muted truncate">{displayName}</p>
-              <p className="text-muted truncate">@{user.username || "scholar"}</p>
+              <p className="font-semibold text-on-accent truncate">{displayName}</p>
+              <p className="text-on-accent/70 truncate">{user.username ? `@${user.username}` : user.email}</p>
             </div>
           </div>
           <button
@@ -1460,7 +1551,7 @@ export default function SavemyITApp() {
             onClick={handleLogout}
             title="Sign Out"
             aria-label="Sign out"
-            className="text-muted hover:text-danger transition p-1"
+            className="text-on-accent/70 hover:text-on-accent hover:bg-sidebar-hover rounded-md transition p-1.5"
           >
             <LogOut size={16} />
           </button>
@@ -1481,12 +1572,10 @@ export default function SavemyITApp() {
             >
               <Menu size={20} />
             </button>
-            <h1 className="text-lg font-semibold capitalize">
-              {activeTab.replace("-", " ")}
+            <h1 className="text-base sm:text-lg font-semibold truncate">
+              {TAB_TITLES[activeTab] ?? activeTab.replace("-", " ")}
             </h1>
-            <span className="hidden sm:inline-flex text-xs bg-accent-soft text-accent-text font-medium px-2.5 py-0.5 rounded-full border border-accent/30">
-              Account active
-            </span>
+            <span className="hidden sm:inline-flex"><Badge tone="success" dot>Account active</Badge></span>
           </div>
 
           <div className="flex items-center gap-2 sm:gap-4 min-w-0">
@@ -1514,7 +1603,7 @@ export default function SavemyITApp() {
           {/* TAB: DASHBOARD */}
           {activeTab === "dashboard" && (
             <div className="space-y-6">
-              <div className={`rounded-xl p-6 border shadow-sm flex items-center justify-between ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+              <div className={`rounded-xl p-4 sm:p-6 border shadow-sm flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <div>
                   <h2 className="text-xl font-bold">Welcome back, {displayName}</h2>
                   <p className="text-sm text-muted mt-1">
@@ -1523,7 +1612,7 @@ export default function SavemyITApp() {
                 </div>
                 <button
                   onClick={() => setActiveTab("opportunities")}
-                  className="bg-accent hover:bg-accent-hover text-on-accent px-4 py-2 rounded-lg text-sm font-medium transition shadow-sm"
+                  className="shrink-0 whitespace-nowrap bg-accent hover:bg-accent-hover text-on-accent px-4 py-2 rounded-lg text-sm font-medium transition shadow-sm"
                 >
                   Explore Live Opportunities
                 </button>
@@ -1577,20 +1666,20 @@ export default function SavemyITApp() {
           {/* TAB: PROFESSIONAL IDENTITY (EXPANDED FOR FORM AUTO-FILL) */}
           {activeTab === "profile" && profile && (
             <div className="space-y-6">
-              <div className={`p-6 rounded-xl border shadow-sm flex items-center justify-between ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+              <div className={`p-4 sm:p-6 rounded-xl border shadow-sm flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <div>
                   <h2 className="text-lg font-bold">Expanded Professional Identity Profile</h2>
                   <p className="text-xs text-muted mt-0.5">
                     SavemyIT uses the details you save here to prepare form answers, cover letters and question drafts. Everything is self-reported unless you attach evidence.
                   </p>
                 </div>
-                <span className="text-xs bg-accent-soft text-accent-text font-semibold px-3 py-1 rounded-full border border-accent/30">
+                <Badge tone={profileCompleteness.percentage === 100 ? "success" : "accent"} size="md" className="shrink-0">
                   Profile {profileCompleteness.percentage}% complete
-                </span>
+                </Badge>
               </div>
 
               {/* Personal Information & Nigerian-Specific Identifiers */}
-              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+              <div className={`p-4 sm:p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <h3 className="text-sm font-bold uppercase tracking-wider">A. Personal & Nigerian Identifiers</h3>
                 <div className="grid grid-cols-3 gap-4 text-xs">
                   <label className="block">
@@ -1661,7 +1750,7 @@ export default function SavemyITApp() {
               </div>
 
               {/* Academic Credentials */}
-              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+              <div className={`p-4 sm:p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <h3 className="text-sm font-bold uppercase tracking-wider">B. Academic Information & CGPA</h3>
                 <div className="space-y-2">
                   {(profile.education || []).map((edu) => (
@@ -1670,9 +1759,9 @@ export default function SavemyITApp() {
                         <p className="font-bold">{edu.institution}</p>
                         <p className="text-muted">{edu.course}{edu.level ? ` • ${edu.level}` : ""} • Graduation: {edu.graduation_year || "Not stated"} • CGPA: {edu.gpa || "Not stated"}</p>
                       </div>
-                      <span className="text-[11px] bg-accent-soft text-accent-text px-2 py-0.5 rounded font-medium">
-                        {edu.provenance}
-                      </span>
+                      <Badge tone={edu.is_verified ? "info" : "neutral"} className="shrink-0">
+                        {edu.is_verified ? "Verified" : edu.provenance === "self_reported" || !edu.provenance ? "Self-reported" : edu.provenance.replace(/_/g, " ")}
+                      </Badge>
                     </div>
                   ))}
                 </div>
@@ -1725,12 +1814,12 @@ export default function SavemyITApp() {
 
 
               {/* Skills Section - Core Skills & Competencies Manager */}
-              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
-                <div className="flex items-center justify-between">
+              <div className={`p-4 sm:p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <h3 className="text-sm font-bold uppercase tracking-wider">C. Core Skills &amp; Competencies</h3>
                   <button onClick={() => openAddSkillModal()} className="flex items-center gap-1.5 bg-accent text-on-accent text-xs px-3.5 py-1.5 rounded-lg font-semibold hover:bg-accent-hover transition shadow-sm"><Plus size={13} /> Add Skill</button>
                 </div>
-                {skillRecords.length > 0 && (<div className="flex flex-wrap gap-1.5">{["All","Technical","Digital","Professional","Soft","Industry-specific","Languages","Other"].map(cat => (<button key={cat} onClick={() => setSkillFilter(cat)} className={`text-[11px] px-2.5 py-0.5 rounded-full font-medium border transition ${skillFilter === cat ? "bg-sidebar text-on-accent border-ui-border" : theme === "dark" ? "border-ui-border text-muted" : "border-ui-border text-muted hover:border-accent"}`}>{cat}</button>))}</div>)}
+                {skillRecords.length > 0 && (<div className="flex flex-wrap gap-1.5">{["All","Technical","Digital","Professional","Soft","Industry-specific","Languages","Other"].map(cat => (<ChipButton key={cat} selected={skillFilter === cat} onClick={() => setSkillFilter(cat)}>{cat}</ChipButton>))}</div>)}
                 {skillRecords.length === 0 ? (
                   <div className={`text-center py-10 rounded-xl border-2 border-dashed ${theme === "dark" ? "border-ui-border text-muted" : "border-ui-border text-muted"}`}>
                     <Award size={32} className="mx-auto mb-2 opacity-30" />
@@ -1745,14 +1834,14 @@ export default function SavemyITApp() {
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-sm font-semibold">{skill.name}</span>
-                            {skill.is_core && <span className="text-[10px] bg-sidebar text-accent-text border border-accent/40 px-1.5 py-0.5 rounded font-bold uppercase">Core</span>}
-                            <span className={`text-[10px] px-2 py-0.5 rounded font-medium ${skill.proficiency === "Expert" ? "bg-info/10 text-info" : skill.proficiency === "Advanced" ? "bg-info/10 text-info" : skill.proficiency === "Intermediate" ? "bg-accent-soft text-accent-text" : "bg-surface-inset text-muted"}`}>{skill.proficiency}</span>
-                            <span className="text-[10px] text-muted border border-ui-border px-1.5 py-0.5 rounded">{skill.category}</span>
+                            {skill.is_core && <Badge tone="accent">Core</Badge>}
+                            <Badge tone={PROFICIENCY_TONES[skill.proficiency] ?? "neutral"}>{skill.proficiency}</Badge>
+                            <Badge tone="outline">{skill.category}</Badge>
                           </div>
                           {skill.context_description && <p className="text-[11px] text-muted mt-1 truncate">{skill.context_description}</p>}
                           <div className="flex items-center gap-2 mt-1">
-                            <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${skill.provenance_status === "verified" ? "bg-info/10 text-info" : skill.provenance_status === "evidence_uploaded" ? "bg-warning-soft text-warning" : "bg-surface-inset text-muted"}`}>{skill.provenance_status === "self_reported" ? "Self-reported" : skill.provenance_status === "evidence_uploaded" ? "Evidence attached" : skill.provenance_status === "verified" ? "Verified" : skill.provenance_status}</span>
-                            {skill.years_of_experience != null && <span className="text-[10px] text-muted">{skill.years_of_experience}yr{skill.years_of_experience !== 1 ? "s" : ""}</span>}
+                            <Badge tone={skill.provenance_status === "evidence_uploaded" ? "warning" : skill.provenance_status === "verified" ? "info" : "neutral"}>{skill.provenance_status === "self_reported" ? "Self-reported" : skill.provenance_status === "evidence_uploaded" ? "Evidence attached" : skill.provenance_status === "verified" ? "Verified" : skill.provenance_status}</Badge>
+                            {skill.years_of_experience != null && <span className="text-[11px] text-muted">{skill.years_of_experience}yr{skill.years_of_experience !== 1 ? "s" : ""}</span>}
                           </div>
                         </div>
                         <div className="flex items-center gap-1 ml-2 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition">
@@ -1763,12 +1852,12 @@ export default function SavemyITApp() {
                     ))}
                   </div>
                 )}
-                <div className="pt-2"><p className="text-[11px] text-muted font-medium mb-2">Quick-add common skills:</p><div className="flex flex-wrap gap-1.5">{["Python","SQL","Excel","Communication","Leadership","Teamwork","Problem-solving","Microsoft Office","Data Analysis","Research","Project Management","Financial Modeling","AutoCAD","Legal Research","Public Health"].map(suggestion => { const already = skillRecords.some(s => s.name.toLowerCase() === suggestion.toLowerCase()); return (<button key={suggestion} onClick={() => !already && openAddSkillModal({ name: suggestion })} disabled={already} className={`text-[11px] px-2.5 py-1 rounded-full border font-medium transition ${already ? "opacity-40 cursor-not-allowed bg-accent-soft text-accent-text border-accent/30" : "border-ui-border text-muted hover:border-accent hover:text-accent-text"}`}>{already ? "++ " : "+ "}{suggestion}</button>); })}</div></div>
+                <div className="pt-2"><p className="text-[11px] text-muted font-medium mb-2">Quick-add common skills:</p><div className="flex flex-wrap gap-1.5">{["Python","SQL","Excel","Communication","Leadership","Teamwork","Problem-solving","Microsoft Office","Data Analysis","Research","Project Management","Financial Modeling","AutoCAD","Legal Research","Public Health"].map(suggestion => { const already = skillRecords.some(s => s.name.toLowerCase() === suggestion.toLowerCase()); return (<ChipButton key={suggestion} onClick={() => openAddSkillModal({ name: suggestion })} disabled={already} tone={already ? "accent" : "neutral"} ariaLabel={already ? `${suggestion} is already in your profile` : `Add ${suggestion}`}>{already ? "✓ " : "+ "}{suggestion}</ChipButton>); })}</div></div>
               </div>
 
               {/* D. Social & Professional Profile Intelligence */}
-              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
-                <div className="flex items-center justify-between">
+              <div className={`p-4 sm:p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-bold uppercase tracking-wider">D. Social &amp; Professional Profiles</h3>
                     <p className="text-[11px] text-muted mt-0.5">Link your professional profiles. SavemyIT will request your permission before analysing any profile.</p>
@@ -1795,12 +1884,12 @@ export default function SavemyITApp() {
                             {socialConnectionStateBadge(sp.connection_state)}
                             {sp.username && <span className="text-[11px] text-muted">@{sp.username}</span>}
                           </div>
-                          <a href={sp.url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-accent-text hover:underline truncate block mt-0.5">{sp.url}</a>
+                          <a href={sp.url} target="_blank" rel="noopener noreferrer" className="touch-target text-[11px] text-accent-text hover:underline truncate block mt-0.5 leading-10 sm:leading-normal">{sp.url}</a>
                           {sp.consent_given && sp.consent_given_at && (
-                            <p className="text-[10px] text-muted mt-1">Consent granted {new Date(sp.consent_given_at).toLocaleDateString()}</p>
+                            <p className="text-[11px] text-muted mt-1">Consent granted {new Date(sp.consent_given_at).toLocaleDateString()}</p>
                           )}
                           {sp.connection_state === "awaiting_permission" && (
-                            <p className="text-[10px] text-warning mt-1 bg-warning-soft px-2 py-1 rounded">Analysis requires platform API credentials. You will be notified when this becomes available.</p>
+                            <p className="text-[11px] text-warning mt-1 bg-warning-soft px-2 py-1 rounded">Analysis requires platform API credentials. You will be notified when this becomes available.</p>
                           )}
                         </div>
                         <div className="flex items-center gap-1 ml-3 shrink-0">
@@ -1821,7 +1910,7 @@ export default function SavemyITApp() {
                     ))}
                   </div>
                 )}
-                <p className="text-[10px] text-muted border-t pt-3">
+                <p className="text-[11px] text-muted border-t pt-3">
                   SavemyIT never stores your social media passwords. Analysis only begins after you grant explicit consent and platform API access is configured.
                 </p>
               </div>
@@ -1832,7 +1921,7 @@ export default function SavemyITApp() {
           {activeTab === "opportunities" && (
             <div className="space-y-6">
               <div className={`p-5 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <MapPin className="text-accent-text" size={18} />
                     <span className="text-sm font-bold">Nigeria & Global Multi-Disciplinary Search</span>
@@ -1935,7 +2024,7 @@ export default function SavemyITApp() {
                 {/* WORKING SEARCH BUTTON TRIGGER */}
 
                 {/* Undergraduate-only filter toggle (Issue 8) */}
-                <div className="flex items-center gap-3 py-2 px-3 rounded-lg bg-accent-soft border border-accent/30">
+                <div className="flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-3 py-2 px-3 rounded-lg bg-accent-soft border border-accent/30">
                   <button
                     type="button"
                     role="switch"
@@ -1951,7 +2040,7 @@ export default function SavemyITApp() {
                     </span>
                     <span className="text-xs font-semibold text-accent-text">Undergraduate Internships Only</span>
                   </button>
-                  <span className="text-[11px] text-muted flex-1">Restrict results to SIWES placements and undergraduate internships. Toggle off to see all opportunity types.</span>
+                  <span className="text-[11px] text-muted sm:flex-1">Restrict results to SIWES placements and undergraduate internships. Toggle off to see all opportunity types.</span>
                 </div>
                 <div className="grid grid-cols-2 gap-3 items-end">
                   <label className="text-xs font-semibold">
@@ -1978,8 +2067,11 @@ export default function SavemyITApp() {
                   </div>
                   <div className="flex gap-2">
                     <button
+                      type="button"
                       onClick={handleClearFilters}
-                      className="px-3 py-1.5 border rounded-lg text-xs hover:bg-surface-inset transition"
+                      disabled={!filtersActive}
+                      title={filtersActive ? undefined : "No filters to clear"}
+                      className="px-3 py-1.5 border rounded-lg text-xs hover:bg-surface-inset transition disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       Clear Filters
                     </button>
@@ -2030,59 +2122,69 @@ export default function SavemyITApp() {
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-4">
-                  {visibleOpportunities.map((opp) => (
-                    <div
+                  {visibleOpportunities.map((opp) => {
+                    const status = getAvailabilityStatus(opp);
+                    const industry = isSpecified(opp.industry) ? opp.industry : null;
+                    return (
+                    <article
                       key={opp.id}
-                      className={`min-w-0 p-5 sm:p-6 rounded-xl border shadow-sm flex flex-col justify-between hover:border-accent/60 transition ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}
+                      className="min-w-0 p-4 sm:p-6 rounded-xl border border-ui-border bg-surface shadow-sm flex flex-col justify-between gap-4 hover:border-accent/50 transition-colors"
                     >
-                      <div>
-                        <div className="flex justify-between items-start">
-                          <span className="text-[11px] font-semibold text-accent-text bg-accent-soft px-2 py-0.5 rounded-full border border-accent/20">
-                            {opp.industry}
-                          </span>
-                          <span className="text-xs text-muted font-medium">{opp.deadline && opp.deadline !== "Not provided by source" ? `Closes ${opp.deadline}` : "No deadline stated"}</span>
+                      <div className="min-w-0 space-y-3">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="flex flex-wrap gap-1.5 min-w-0">
+                            <Badge tone={AVAILABILITY_TONES[status] ?? "neutral"} dot>{availabilityLabels[status]}</Badge>
+                            {opp.category && opp.category !== "Opportunity" && <Badge tone="outline">{opp.category}</Badge>}
+                            {industry && <Badge tone="accent">{industry}</Badge>}
+                          </div>
+                          <span className="text-xs text-muted font-medium whitespace-nowrap">{formatDeadline(opp.deadline)}</span>
                         </div>
-                        <span className={`inline-flex mt-2 text-[10px] font-semibold px-2 py-1 rounded-full ${getAvailabilityStatus(opp) === "open" ? "bg-success-soft text-success" : getAvailabilityStatus(opp).startsWith("evergreen_") ? "bg-info/10 text-info" : getAvailabilityStatus(opp) === "closed" ? "bg-warning-soft text-warning" : "bg-surface-inset text-muted"}`}>
-                          {availabilityLabels[getAvailabilityStatus(opp)]}
-                        </span>
-                        <h3 className="text-base font-bold mt-2">{opp.title}</h3>
-                        <a href={opp.discovery_metadata?.original_post_url || opp.url} target="_blank" rel="noreferrer" className="inline-flex mt-1 text-xs font-semibold text-accent-text hover:underline">{opp.source || "Original source"} <ExternalLink size={12} className="ml-1" /></a>
-                        <p className="text-sm font-medium text-muted">{opp.organization} • {opp.location}</p>
-                        <p className="text-xs text-muted mt-2 line-clamp-2 leading-relaxed">{opp.description}</p>
-                        <p className="text-xs text-muted mt-2">
-                          Eligibility: {opp.eligible_levels?.length ? opp.eligible_levels.join(", ") : "Check the employer listing"}
-                        </p>
-                        {opp.requirements?.length ? (
-                          <p className="text-xs text-muted mt-1 line-clamp-2">Employer requirements: {opp.requirements.slice(0, 2).join(" ")}</p>
-                        ) : null}
-                        <div className="flex flex-wrap gap-1 mt-3">
-                          {(opp.preferred_skills || []).slice(0, 3).map((s: string) => (
-                            <span key={s} className="text-[10px] bg-surface-inset px-2 py-0.5 rounded">
-                              {s}
-                            </span>
-                          ))}
+                        <div className="min-w-0">
+                          <h3 className="text-base font-bold leading-snug break-words">{opp.title}</h3>
+                          <p className="text-sm font-medium text-muted mt-1 break-words">{opp.organization} • {opp.location}</p>
+                          <a href={opp.discovery_metadata?.original_post_url || opp.url} target="_blank" rel="noreferrer" className="touch-target inline-flex items-center gap-1 mt-1 text-xs font-semibold text-accent-text hover:underline break-all">{opp.source || "Original source"} <ExternalLink size={12} className="shrink-0" /></a>
                         </div>
+                        <p className="text-xs text-muted line-clamp-3 leading-relaxed break-words">{opp.description}</p>
+                        <dl className="text-xs space-y-1">
+                          <div className="flex flex-wrap gap-x-1">
+                            <dt className="font-semibold text-foreground">Eligibility:</dt>
+                            <dd className="text-muted">{opp.eligible_levels?.length ? opp.eligible_levels.join(", ") : "Check the employer listing"}</dd>
+                          </div>
+                          {opp.requirements?.length ? (
+                            <div className="flex flex-wrap gap-x-1">
+                              <dt className="font-semibold text-foreground">Employer requirements:</dt>
+                              <dd className="text-muted line-clamp-2">{opp.requirements.slice(0, 2).join(" ")}</dd>
+                            </div>
+                          ) : null}
+                        </dl>
+                        {(opp.preferred_skills || []).length > 0 && (
+                          <div className="flex flex-wrap gap-1.5" aria-label="Skills listed by the source">
+                            {(opp.preferred_skills || []).slice(0, 4).map((s: string) => <Badge key={s}>{s}</Badge>)}
+                          </div>
+                        )}
                       </div>
 
-                      <div className="flex items-center justify-between mt-4 pt-4 border-t border-ui-border">
-                        <span className="text-xs font-semibold text-accent-text">{opp.compensation || "Compensation not stated"}</span>
-                        {getAvailabilityStatus(opp).startsWith("evergreen_") ? (
-                          <a href={opp.url} target="_blank" rel="noreferrer" className="text-xs bg-sidebar hover:bg-sidebar-hover text-on-accent px-3.5 py-2 rounded-lg font-medium transition">{getAvailabilityStatus(opp) === "evergreen_portal" ? "Open careers portal" : opp.url.includes("forms.office.com") ? "Open official application form" : "Open programme details"}</a>
-                        ) : getAvailabilityStatus(opp) === "closed" ? (
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-ui-border">
+                        <span className="text-xs font-medium text-muted">{opp.compensation || "Compensation not stated"}</span>
+                        {status.startsWith("evergreen_") ? (
+                          <a href={opp.url} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center text-xs bg-sidebar hover:bg-sidebar-hover text-on-accent px-4 py-2 rounded-lg font-semibold transition">{status === "evergreen_portal" ? "Open careers portal" : opp.url.includes("forms.office.com") ? "Open official application form" : "Open programme details"}</a>
+                        ) : status === "closed" ? (
                           <span className="text-xs text-muted">Applications closed</span>
-                        ) : getAvailabilityStatus(opp) === "unverified" ? (
-                          <a href={opp.discovery_metadata?.original_post_url || opp.url} target="_blank" rel="noreferrer" className="text-xs bg-sidebar hover:bg-sidebar-hover text-on-accent px-3.5 py-2 rounded-lg font-medium transition">Review original listing</a>
+                        ) : status === "unverified" ? (
+                          <a href={opp.discovery_metadata?.original_post_url || opp.url} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center text-xs bg-sidebar hover:bg-sidebar-hover text-on-accent px-4 py-2 rounded-lg font-semibold transition">Review original listing</a>
                         ) : (
                           <button
+                            type="button"
                             onClick={() => handleSelectOpportunity(opp)}
-                            className="text-xs bg-sidebar hover:bg-sidebar-hover text-on-accent px-3.5 py-2 rounded-lg font-medium transition"
+                            className="inline-flex min-h-10 items-center text-xs bg-sidebar hover:bg-sidebar-hover text-on-accent px-4 py-2 rounded-lg font-semibold transition"
                           >
                             Inspect &amp; Prepare
                           </button>
                         )}
                       </div>
-                    </div>
-                  ))}
+                    </article>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2098,13 +2200,13 @@ export default function SavemyITApp() {
                 ← Back to Opportunity Finder
               </button>
 
-              <div className="grid grid-cols-3 gap-6">
-                <div className={`col-span-2 p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+              <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+                <div className={`xl:col-span-2 min-w-0 p-4 sm:p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                   <div>
                     <span className="text-xs font-semibold text-accent-text uppercase">{selectedOpp.organization}</span>
                     <h2 className="text-xl font-bold mt-1">{selectedOpp.title}</h2>
                     <p className="text-sm text-muted mt-1">
-                      {selectedOpp.location}{selectedOpp.duration ? ` • ${selectedOpp.duration}` : ""} • Deadline: {selectedOpp.deadline || "Not provided by source"}
+                      {selectedOpp.location}{selectedOpp.duration ? ` • ${selectedOpp.duration}` : ""} • {formatDeadline(selectedOpp.deadline)}
                     </p>
                   </div>
 
@@ -2115,19 +2217,19 @@ export default function SavemyITApp() {
 
                   {/* AUTOMATIC APPLICATION FORM MAPPING ASSISTANT */}
                   {/* AUTOMATIC APPLICATION FORM MAPPING ASSISTANT - with contextual Add to Profile */}
-                  <div className={`p-4 rounded-xl border space-y-3 ${theme === "dark" ? "bg-canvas border-ui-border" : "bg-accent-soft border-accent/30"}`}>
-                    <div className="flex justify-between items-center">
+                  <div className="p-4 rounded-xl border border-ui-border bg-surface-inset space-y-3">
+                    <div className="flex flex-wrap justify-between items-center gap-2">
                       <h4 className="text-xs font-bold uppercase tracking-wider text-accent-text">Application Readiness</h4>
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-bold text-accent-text">{formPrepResult ? `${formPrepResult.completeness_percentage}% of required fields filled` : matchLoading ? "Checking…" : "Unavailable"}</span>
-                        <button onClick={refreshOpportunityAssessment} disabled={skillsLoading} className="text-[10px] text-muted hover:text-accent-text flex items-center gap-1 transition"><RefreshCw size={10} className={skillsLoading ? "animate-spin" : ""} /> Refresh</button>
+                        <button onClick={refreshOpportunityAssessment} disabled={skillsLoading} className="text-[11px] text-muted hover:text-accent-text flex items-center gap-1 transition"><RefreshCw size={10} className={skillsLoading ? "animate-spin" : ""} /> Refresh</button>
                       </div>
                     </div>
                     <div className="space-y-2 text-xs">
                       {formPrepResult?.mapped_fields?.map((field) => (
-                        <div key={field.field_name} className={`p-2.5 rounded border ${field.is_missing ? "bg-danger-soft border-danger/30" : "bg-surface/10 border-ui-border"}`}>
-                          <div className="flex justify-between items-start gap-2">
-                            <div className="flex-1">
+                        <div key={field.field_name} className={`p-2.5 rounded-lg border ${field.is_missing ? "bg-danger-soft border-danger/30" : "bg-surface border-ui-border"}`}>
+                          <div className="flex flex-wrap justify-between items-start gap-2">
+                            <div className="flex-1 min-w-0 break-words">
                               <span className="font-semibold block">{field.field_label}</span>
                               <span className="text-muted font-mono text-[11px]">{field.prefilled_value || <em className="not-italic text-danger">Missing from profile</em>}</span>
                             </div>
@@ -2140,10 +2242,12 @@ export default function SavemyITApp() {
                                   else if (["institution","course","graduation_year","current_level"].includes(field.field_name)) { openContextModal("education", field.field_label); }
                                   else { setActiveTab("profile"); }
                                 }}
-                                className="text-[10px] bg-accent text-on-accent px-2.5 py-1 rounded font-semibold hover:bg-accent-hover transition whitespace-nowrap flex-shrink-0"
+                                className="text-xs bg-accent text-on-accent px-3 py-1.5 rounded-md font-semibold hover:bg-accent-hover transition max-w-full text-left"
                               >+ Add {field.field_label}</button>
                             ) : (
-                              <span className="text-[10px] px-2 py-0.5 rounded font-medium bg-accent-soft text-accent-text whitespace-nowrap flex-shrink-0">✓ {field.source_provenance}</span>
+                              field.prefilled_value
+                                ? <Badge tone="success">{field.source_provenance}</Badge>
+                                : <Badge tone="outline">Optional · not in profile</Badge>
                             )}
                           </div>
                         </div>
@@ -2158,7 +2262,7 @@ export default function SavemyITApp() {
                 </div>
 
                 {/* Match Evaluation with Missing Skills Add-to-Profile */}
-                <div className={`p-6 rounded-xl border shadow-sm space-y-5 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+                <div className={`p-4 sm:p-6 rounded-xl border shadow-sm space-y-5 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                   <h3 className="text-sm font-bold uppercase tracking-wider">Algorithmic Fit Assessment</h3>
                   <MatchAssessment
                     match={matchResult}
@@ -2172,7 +2276,7 @@ export default function SavemyITApp() {
 
           {/* TAB: INTERNSHIP PREFERENCES (MULTI-LOCATION REMOVABLE CHIPS) */}
           {activeTab === "preferences" && profile && (
-            <div className={`p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+            <div className={`p-4 sm:p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
               <div>
                 <h2 className="text-lg font-bold">Internship Multi-Location Preferences</h2>
                 <p className="text-xs text-muted mt-0.5">
@@ -2184,20 +2288,29 @@ export default function SavemyITApp() {
               <div className="space-y-2">
                 <p className="text-xs font-bold">Active Internship Targets:</p>
                 <div className="flex flex-wrap gap-2">
-                  {(profile.preferences?.locations || []).map((loc, idx) => (
-                    <span
-                      key={idx}
-                      className="text-xs bg-accent-soft text-accent-text border border-accent/30 px-3 py-1.5 rounded-full font-medium flex items-center gap-2"
-                    >
-                      <span>{loc.city ? `${loc.city}, ` : ""}{loc.country}</span>
-                      <button
-                        onClick={() => handleRemoveLocation(idx)}
-                        className="text-accent-text hover:text-danger transition"
+                  {(profile.preferences?.locations || []).length === 0 && (
+                    <p className="text-xs text-muted">No preferred locations yet. Add one below.</p>
+                  )}
+                  {(profile.preferences?.locations || []).map((loc, idx) => {
+                    const label = [loc.city, loc.region, loc.country].filter(Boolean).join(", ");
+                    return (
+                      <span
+                        key={`${label}-${idx}`}
+                        className="inline-flex max-w-full items-center gap-1 rounded-md border border-accent/25 bg-accent-soft pl-2.5 text-xs font-medium text-accent-text"
                       >
-                        <Trash2 size={13} />
-                      </button>
-                    </span>
-                  ))}
+                        <MapPin size={12} aria-hidden="true" className="shrink-0" />
+                        <span className="min-w-0 break-words py-1">{label}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveLocation(idx)}
+                          aria-label={`Remove ${label}`}
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-r-md hover:bg-danger-soft hover:text-danger transition-colors"
+                        >
+                          <X size={13} />
+                        </button>
+                      </span>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -2247,18 +2360,22 @@ export default function SavemyITApp() {
                   </select>
                 </div>
                 <button
+                  type="button"
                   onClick={handleAddPreferredLocation}
-                  className="bg-sidebar text-on-accent text-xs px-3.5 py-1.5 rounded font-medium hover:bg-sidebar-hover transition"
+                  disabled={!prefCountry}
+                  aria-describedby={!prefCountry ? "pref-location-hint" : undefined}
+                  className="bg-sidebar text-on-accent text-xs px-3.5 py-1.5 rounded-lg font-medium hover:bg-sidebar-hover transition disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Add Target Location
                 </button>
+                {!prefCountry && <p id="pref-location-hint" className="text-[11px] text-muted">Choose at least a country to add a location.</p>}
               </div>
             </div>
           )}
 
           {/* TAB: SETTINGS (CORRECTED: NO EXPOSED PASSWORDS) */}
           {activeTab === "settings" && (
-            <div className={`p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+            <div className={`p-4 sm:p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
               <div>
                 <h2 className="text-lg font-bold">Account & Appearance Settings</h2>
                 <p className="text-xs text-muted mt-0.5">
@@ -2353,21 +2470,21 @@ export default function SavemyITApp() {
 
           {/* TAB: DOCUMENTS & VAULT */}
           {activeTab === "documents" && (
-            <div className={`p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
-              <div className="flex items-center justify-between">
-                <div>
+            <div className={`p-4 sm:p-6 rounded-xl border shadow-sm space-y-6 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+                <div className="min-w-0">
                   <h2 className="text-lg font-bold">Secure Document Vault</h2>
                   <p className="text-xs text-muted mt-0.5">
                     Privately stored CVs, transcripts and certificates (PDF, DOCX, PNG or JPG, up to 10 MB). Only you can list, download or delete your documents.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-end gap-2">
-                  <label className="text-xs font-semibold">
+                  <label className="text-xs font-semibold w-full sm:w-auto">
                     Document type
                     <select
                       value={docUploadType}
                       onChange={(e) => setDocUploadType(e.target.value)}
-                      className="mt-1 block px-3 py-2 border border-ui-border rounded-lg text-xs bg-surface"
+                      className="mt-1 block w-full sm:w-64 max-w-full px-3 py-2 border border-ui-border rounded-lg text-xs bg-surface"
                     >
                       {DOCUMENT_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
                     </select>
@@ -2396,7 +2513,7 @@ export default function SavemyITApp() {
                   {extractedReview.extracted_data.skills_found.length > 0 ? (
                     <div className="flex flex-wrap gap-2" aria-label="Skills found in the CV">
                       {extractedReview.extracted_data.skills_found.map((skill) => (
-                        <span key={skill} className="rounded-full bg-surface px-2.5 py-1 text-xs text-foreground">{skill}</span>
+                        <Badge key={skill} tone="info">{skill}</Badge>
                       ))}
                     </div>
                   ) : (
@@ -2425,18 +2542,18 @@ export default function SavemyITApp() {
               ) : (
                 <div className="divide-y divide-ui-border/40">
                   {documents.map((doc) => (
-                    <div key={doc.id} className="py-3 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <FileText className="text-accent-text" size={20} />
-                        <div>
-                          <p className="text-xs font-bold truncate">{doc.original_filename}</p>
+                    <div key={doc.id} className="py-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                      <div className="flex items-center gap-3 min-w-0 flex-1 basis-56">
+                        <FileText className="text-accent-text shrink-0" size={20} />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold break-all line-clamp-2" title={doc.original_filename}>{doc.original_filename}</p>
                           <p className="text-[11px] text-muted">
                             Type: {DOCUMENT_TYPES.find((t) => t.value === doc.document_type)?.label ?? doc.document_type} • Size: {(doc.file_size / 1024).toFixed(1)} KB • {doc.provenance === "user_upload" ? "Uploaded by you" : doc.provenance}
                           </p>
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-[11px] bg-accent-soft text-accent-text px-2 py-0.5 rounded font-medium">Private</span>
+                        <Badge tone="neutral">Private</Badge>
                         <button
                           type="button"
                           onClick={() => void handleDownloadDocument(doc)}
@@ -2466,9 +2583,9 @@ export default function SavemyITApp() {
           {/* TAB: APPROVAL & SAFETY GATE */}
           {activeTab === "safety" && (
             <div className="space-y-6">
-              <div className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+              <div className={`p-4 sm:p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
                 <div className="flex items-center gap-3">
-                  <ShieldCheck className="text-accent-text" size={28} />
+                  <ShieldCheck className="text-accent-text shrink-0" size={28} aria-hidden="true" />
                   <div>
                     <h2 className="text-lg font-bold">Agent Approval & Submission Safety Gate</h2>
                     <p className="text-xs text-muted mt-0.5">
@@ -2484,21 +2601,15 @@ export default function SavemyITApp() {
                 </div>
               ) : (
                 applications.map((app) => (
-                  <div key={app.id} className={`p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
-                    <div className="flex items-center justify-between border-b border-ui-border pb-4">
-                      <div>
-                        <h3 className="font-bold text-base">{app.opportunity_title}</h3>
+                  <div key={app.id} className={`p-4 sm:p-6 rounded-xl border shadow-sm space-y-4 ${theme === "dark" ? "bg-surface border-ui-border" : "bg-surface border-ui-border"}`}>
+                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-ui-border pb-4">
+                      <div className="min-w-0">
+                        <h3 className="font-bold text-base break-words">{app.opportunity_title}</h3>
                         <p className="text-xs text-muted">{app.organization} • Version {app.version}</p>
                       </div>
-                      <span
-                        className={`text-xs px-3 py-1 rounded-full font-semibold border ${
-                          app.is_approved
-                            ? "bg-accent-soft text-accent-text border-accent/30"
-                            : "bg-surface-inset text-muted"
-                        }`}
-                      >
+                      <Badge tone={app.status === "Submitted" || app.is_approved ? applicationStatusTone(app) : "warning"} dot size="md" className="shrink-0">
                         {app.status === "Submitted" || app.is_approved ? applicationStatusLabel(app) : "Awaiting your approval"}
-                      </span>
+                      </Badge>
                     </div>
 
                     <div className="grid grid-cols-2 gap-4 text-xs font-mono bg-surface-inset p-4 rounded-lg border border-ui-border">
@@ -2594,9 +2705,9 @@ export default function SavemyITApp() {
                         <h3 className="text-sm font-bold uppercase tracking-wider">Tailored Cover Letter</h3>
                         <p className="text-xs text-muted mt-0.5">Replace every bracketed placeholder with your own accurate details. Saving a change cancels any earlier approval.</p>
                       </div>
-                      <span className={`text-xs px-2.5 py-1 rounded-full font-medium self-start sm:self-auto ${selectedApp.is_approved ? "bg-accent-soft text-accent-text border border-accent/30" : "bg-surface-inset text-muted"}`}>
+                      <Badge tone={applicationStatusTone(selectedApp)} dot size="md" className="self-start sm:self-auto">
                         {applicationStatusLabel(selectedApp)}
-                      </span>
+                      </Badge>
                     </div>
                     <textarea
                       rows={12}
@@ -2635,9 +2746,30 @@ export default function SavemyITApp() {
                             />
                           </label>
                         ))}
-                        <p className="text-[11px] text-muted">Answers are saved with the &quot;Save Changes&quot; button above and are covered by your approval.</p>
+                        <p className="text-[11px] text-muted">Answers and the application form are saved together with your cover letter and are covered by your approval.</p>
                       </div>
                     )}
+                    <div className="border-t border-ui-border pt-4">
+                      <ApplicationForm
+                        definitions={formDefs}
+                        definitionsError={formDefsError}
+                        values={selectedApp.form_fields || {}}
+                        readOnly={selectedApp.status === "Submitted"}
+                        employerUrl={selectedApp.opportunity_url}
+                        loadProposals={async () => (await fetchApplicationAutofill(selectedApp.id)).mapped_fields}
+                        onChange={(form_fields) => setSelectedApp((prev) => (prev ? { ...prev, form_fields } : prev))}
+                      />
+                    </div>
+                    <div className="flex justify-end border-t border-ui-border pt-4">
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveApplication(selectedApp)}
+                        disabled={appSaving || selectedApp.status === "Submitted"}
+                        className="w-full sm:w-auto min-h-10 bg-accent disabled:opacity-60 text-on-accent text-xs px-5 py-2.5 rounded-lg font-semibold hover:bg-accent-hover transition shadow-sm"
+                      >
+                        {appSaving ? "Saving…" : "Save letter, answers and form"}
+                      </button>
+                    </div>
                   </div>
                 </>
               ) : (
@@ -2678,12 +2810,10 @@ export default function SavemyITApp() {
                         >
                           <div className="space-y-2">
                             <div className="flex items-start justify-between gap-2">
-                              <span className="text-[11px] font-semibold text-accent-text bg-accent-soft px-2.5 py-0.5 rounded-full border border-accent/20">
+                              <span className="text-xs font-semibold text-accent-text break-words min-w-0">
                                 {app.organization}
                               </span>
-                              <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${app.status === "Submitted" ? "bg-success-soft text-success" : app.is_approved ? "bg-accent-soft text-accent-text" : "bg-surface-inset text-muted"}`}>
-                                {app.status === "Submitted" ? "Submitted by you" : app.is_approved ? "Approved" : "Draft"}
-                              </span>
+                              <Badge tone={applicationStatusTone(app)} dot className="shrink-0">{app.status === "Submitted" ? "Submitted by you" : app.is_approved ? "Approved" : "Draft"}</Badge>
                             </div>
                             <h3 className="font-bold text-base line-clamp-1">{app.opportunity_title}</h3>
                             <p className="text-xs text-muted line-clamp-3 leading-relaxed">

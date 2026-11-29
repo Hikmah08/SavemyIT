@@ -45,6 +45,14 @@ def _loads_list(raw: str | None) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
+def _loads_dict(raw: str | None) -> dict[str, Any]:
+    try:
+        value = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def attached_document_ids(app: DBApplication) -> list[str]:
     return [str(doc_id) for doc_id in _loads_list(getattr(app, "attached_document_ids_data", None))]
 
@@ -109,6 +117,10 @@ class ApprovalSafetyService:
             "answers": _loads_list(app.answers_data),
             "attached_documents": attachments,
         }
+        form_fields = _loads_dict(getattr(app, "form_fields_data", None))
+        if form_fields:
+            # Only included when present, so applications without a form keep their hash.
+            payload["form_fields"] = {k: str(v).strip() for k, v in form_fields.items()}
         serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 

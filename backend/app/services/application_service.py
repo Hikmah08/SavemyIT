@@ -11,6 +11,12 @@ from app.models.schemas import (
     ApplicationUpdate,
 )
 from app.repositories.database import repo
+from app.services.form_prep_service import validate_form_fields
+
+FORM_FIELD_LABELS = {
+    "full_name": "Full legal name", "email": "Email", "phone": "Phone", "graduation_year": "Graduation year",
+    "linkedin_url": "LinkedIn URL", "github_portfolio": "GitHub / portfolio URL", "availability": "Availability",
+}
 from app.services.approval_service import (
     FINAL_STATUSES, ApprovalError, ApprovalSafetyService, source_deadline_passed,
 )
@@ -108,6 +114,7 @@ class ApplicationService:
             cv_recommendations_data=json.dumps(cv_recommendations),
             answers_data=json.dumps(answers),
             attached_document_ids_data="[]",
+            form_fields_data="{}",
             cv_version="Standard CV v1",
             checklist_data="{}",
             notes="",
@@ -159,6 +166,19 @@ class ApplicationService:
                 raise ValueError("Attached documents must be documents in your own vault.")
             if requested != json.loads(app.attached_document_ids_data or "[]"):
                 app.attached_document_ids_data = json.dumps(requested)
+                material_change = True
+
+        if "form_fields" in fields and update.form_fields is not None:
+            cleaned = {k: (v or "").strip() for k, v in update.form_fields.items()}
+            errors = validate_form_fields(cleaned)
+            if errors:
+                raise ValueError(
+                    "Fix the application form before saving: "
+                    + "; ".join(f"{FORM_FIELD_LABELS.get(k, k)}: {msg}" for k, msg in errors.items())
+                )
+            cleaned = {k: v for k, v in cleaned.items() if v}
+            if cleaned != json.loads(getattr(app, "form_fields_data", None) or "{}"):
+                app.form_fields_data = json.dumps(cleaned)
                 material_change = True
 
         if material_change and is_final:

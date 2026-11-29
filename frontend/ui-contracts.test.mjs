@@ -97,3 +97,40 @@ test("finder filters apply automatically, ignore stale responses and stay separa
   assert.match(prefs, /value=\{prefCountry\}/);
   assert.doesNotMatch(prefs, /selectedCountry|handleCountryChange/);
 });
+
+const tsSkip = { skip: !process.features?.typescript && "Node without TypeScript stripping" };
+
+test("autofill fills empty fields only and never overwrites user entries without consent", tsSkip, async () => {
+  const { mergeAutofill } = await import("./src/lib/applicationForm.ts");
+  const defs = [
+    { field_name: "full_name", field_label: "Name", prefilled_value: "Ada Obi", source_provenance: "Profile", is_required: true, is_missing: false },
+    { field_name: "phone", field_label: "Phone", prefilled_value: "+234 801 000 0000", source_provenance: "Contact", is_required: true, is_missing: false },
+    { field_name: "cgpa", field_label: "CGPA", prefilled_value: "", source_provenance: "Missing", is_required: false, is_missing: false },
+    { field_name: "availability", field_label: "Availability", prefilled_value: "", source_provenance: "Missing", is_required: true, is_missing: true },
+  ];
+  const first = mergeAutofill({ phone: "+234 999 111 2222" }, defs);
+  assert.equal(first.values.full_name, "Ada Obi");
+  assert.equal(first.values.phone, "+234 999 111 2222"); // user's entry kept
+  assert.deepEqual(first.filled, ["full_name"]);
+  assert.deepEqual(first.conflicts, ["phone"]);
+  assert.deepEqual(first.missingRequired, ["availability"]); // nothing invented
+  assert.equal(first.values.cgpa, undefined);
+  const replaced = mergeAutofill(first.values, defs, new Set(["phone"]));
+  assert.equal(replaced.values.phone, "+234 801 000 0000"); // only after explicit choice
+});
+
+test("form validation mirrors the backend rules", tsSkip, async () => {
+  const { validateFieldValue, normaliseFormValues } = await import("./src/lib/applicationForm.ts");
+  assert.equal(validateFieldValue("email", "ada@example.com"), null);
+  assert.match(validateFieldValue("email", "ada@"), /valid email/);
+  assert.match(validateFieldValue("year", "27"), /four-digit/);
+  assert.match(validateFieldValue("url", "linkedin.com/in/ada"), /http/);
+  assert.equal(validateFieldValue("date", "2027-01-15"), null);
+  assert.equal(validateFieldValue("tel", ""), null); // empty optional is fine
+  assert.deepEqual(normaliseFormValues({ a: "  x ", b: "   " }), { a: "x" });
+});
+
+test("tags use the shared Badge component", () => {
+  assert.doesNotMatch(page, /<span className=\{?[`"][^`"]*text-\[10px\][^`"]*rounded/);
+  assert.match(page, /<Badge tone=\{AVAILABILITY_TONES\[status\]/);
+});
