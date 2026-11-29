@@ -1,5 +1,7 @@
 import asyncio
 import hashlib
+import html
+import re
 import calendar
 import time
 from datetime import datetime, timezone, timedelta
@@ -12,6 +14,7 @@ from app.services.search_filters import (
     discipline_matches, is_student_listing, location_matches, query_matches,
 )
 from app.services.employer_sources import (
+    _plain_text as _html_to_text,
     canonicalize_url,
     fetch_chevron_listings,
     fetch_evergreen_employer_pages,
@@ -105,6 +108,21 @@ async def _load_arbeitnow_items() -> list[dict[str, Any]] | None:
     except Exception as exc:
         logger.warning("Live Arbeitnow provider unavailable: %s", type(exc).__name__)
         return None
+
+INTERNSHIP_WORDS = re.compile(
+    r"(?<![a-z])(intern|interns|internship|internships|praktikum|praktikant|praktikantin|"
+    r"werkstudent|werkstudentin|siwes|industrial training|industrial attachment|student placement)(?![a-z])"
+)
+
+
+def _plain_description(raw: Any) -> str:
+    """Job-board descriptions arrive as HTML, sometimes HTML-escaped twice; show plain text."""
+    text = str(raw or "")
+    for _ in range(2):
+        if "&lt;" in text or "&amp;" in text:
+            text = html.unescape(text)
+    return " ".join(_html_to_text(text).split())[:5000]
+
 
 def _with_current_availability(record: dict[str, Any], today_iso: str) -> dict[str, Any]:
     """Re-derive "closed" from the source deadline so cached records never outlive it."""
@@ -225,7 +243,7 @@ class OpportunityDiscoveryService:
                             continue
                         title = str(item.get("title") or "").strip()
                         organization = str(item.get("company_name") or "").strip()
-                        description = str(item.get("description") or "")
+                        description = _plain_description(item.get("description"))
                         tags = item.get("tags") or []
                         item_location = str(item.get("location") or "").strip()
                         url = str(item.get("url") or "").strip()
@@ -251,14 +269,15 @@ class OpportunityDiscoveryService:
                         ):
                             continue
 
-                        internship_signal = any(
-                            phrase in text
-                            for phrase in ("intern", "siwes", "industrial training", "placement")
-                        )
+                        # Whole words in the role's title/tags/type only: the letters "intern"
+                        # also occur in "internal" and "international", and descriptions often
+                        # mention internships generically.
+                        role_text = " ".join([title, *map(str, tags), *map(str, job_types)]).lower()
+                        internship_signal = bool(INTERNSHIP_WORDS.search(role_text))
                         if undergraduate_only:
                             if not internship_signal:
                                 continue
-                            if "graduate trainee" in text and "intern" not in text:
+                            if "graduate trainee" in role_text and not INTERNSHIP_WORDS.search(title.lower()):
                                 continue
 
                         if strict_recency and (

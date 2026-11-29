@@ -61,6 +61,7 @@ def _to_schema(a: DBApplication, opportunity_url: str | None = None) -> Applicat
         cv_recommendations=_json(a.cv_recommendations_data, []),
         answers=answers_list,
         attached_document_ids=doc_ids,
+        form_fields={str(k): str(v) for k, v in _json(getattr(a, "form_fields_data", None), {}).items()},
         checklist=merged_checklist,
         notes=a.notes or "",
         deadline=a.deadline or "",
@@ -105,6 +106,28 @@ def prepare_form_mapping(
     opp = repo.get_public_opportunity(db, opportunity_id)
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity not found")
+    return FormPreparationService.prepare_application_form(profile, opportunity_to_schema(opp))
+
+@router.get("/{app_id}/form-autofill", response_model=FormPrepResult)
+def autofill_application_form(
+    app_id: str,
+    current_user: DBUser = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Map the user's saved profile onto this application's form fields.
+
+    Returns proposed values only; the client merges them into the form without
+    overwriting what the user already typed, and nothing is stored until saved.
+    """
+    a = repo.get_user_application(db, app_id, current_user.id)
+    if not a:
+        raise HTTPException(status_code=404, detail="Application not found")
+    profile = repo.get_full_profile(db, current_user.id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found")
+    opp = repo.get_opportunity(db, a.opportunity_id)
+    if not opp:
+        raise HTTPException(status_code=404, detail="The opportunity for this application is no longer available")
     return FormPreparationService.prepare_application_form(profile, opportunity_to_schema(opp))
 
 @router.get("/{app_id}", response_model=Application)

@@ -123,6 +123,7 @@ class DBApplication(Base):
     cv_recommendations_data = Column(Text, default="[]")
     answers_data = Column(Text, default="[]")
     attached_document_ids_data = Column(Text, default="[]")
+    form_fields_data = Column(Text, default="{}")
     checklist_data = Column(Text, default="{}")
     notes = Column(Text, default="")
     deadline = Column(String, default="")
@@ -213,6 +214,7 @@ def init_db():
             "attached_document_ids_data": "TEXT DEFAULT '[]'",
             "checklist_data": "TEXT DEFAULT '{}'",
             "submission_method": "VARCHAR",
+            "form_fields_data": "TEXT DEFAULT '{}'",
         },
         "opportunities": {
             "country": "VARCHAR DEFAULT 'Not specified by source'",

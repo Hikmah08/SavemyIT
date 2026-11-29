@@ -689,3 +689,88 @@ def test_job_board_remote_posts_and_boilerplate_do_not_bypass_filters(monkeypatc
     assert get(location="Ogun State") == []          # remote, but no stated Nigeria eligibility
     assert get(location="Remote") == ["arb_sales-exec"]
     assert get(industry="Law") == []                 # "law" only appears in boilerplate
+
+
+def test_job_board_internship_detection_and_html_descriptions(monkeypatch):
+    async def none(client, **kwargs):
+        return []
+
+    def post(slug, title, description, tags=()):
+        return {"slug": slug, "title": title, "company_name": "Co", "description": description,
+                "url": f"https://www.arbeitnow.com/jobs/{slug}", "tags": list(tags), "job_types": [],
+                "location": "Lagos", "remote": False, "created_at": int(time.time())}
+
+    async def arbeitnow():
+        return [
+            post("intl", "International Sales Manager", "Grow our internal and international teams."),
+            post("intern", "Software Engineering Intern",
+                 "&lt;p&gt;&lt;strong&gt;Join us&lt;/strong&gt;&amp;nbsp;in Lagos.&lt;/p&gt;"),
+        ]
+
+    monkeypatch.setattr(opportunity_discovery, "fetch_chevron_listings", none)
+    monkeypatch.setattr(opportunity_discovery, "fetch_evergreen_employer_pages", lambda client: none(client))
+    monkeypatch.setattr(opportunity_discovery, "_load_arbeitnow_items", arbeitnow)
+    res = _client().get("/api/v1/opportunities", params={"include_unverified": "true"}).json()
+    assert [o["id"] for o in res] == ["arb_intern"]          # "international/internal" is not an internship
+    assert res[0]["description"] == "Join us in Lagos."       # double-escaped HTML rendered as plain text
+
+
+# ── Application form autofill ─────────────────────────────────────────────────
+
+def test_form_field_types_match_the_form_definition():
+    from app.services.form_prep_service import FORM_FIELD_TYPES, FormPreparationService
+    fields = FormPreparationService.prepare_application_form(_profile(), _opp()).mapped_fields
+    assert {f.field_name: f.input_type for f in fields} == FORM_FIELD_TYPES
+
+
+def test_autofill_maps_saved_profile_and_reports_missing_fields():
+    c, h, email = _user("autofill")
+    c.put("/api/v1/profile", headers=h, json={
+        "phone": "+234 801 234 5678", "nationality": "Nigerian",
+        "education": [{"id": "e1", "institution": "University of Lagos", "course": "Computer Science",
+                       "department": "Computer Science", "level": "300 Level", "graduation_year": "2027"}],
+        "skills": ["Python", "SQL"],
+        "experience": [{"id": "x1", "organization": "Acme Labs", "role": "Data Intern", "start_date": "2025-06"}],
+        "links": [{"platform": "LinkedIn", "url": "https://linkedin.com/in/autofill"}],
+    })
+    app_id = c.post(f"/api/v1/applications/from-opportunity/{_opportunity()}", headers=h).json()["id"]
+    res = c.get(f"/api/v1/applications/{app_id}/form-autofill", headers=h)
+    assert res.status_code == 200
+    by = {f["field_name"]: f for f in res.json()["mapped_fields"]}
+    assert by["email"]["prefilled_value"] == email and by["email"]["input_type"] == "email"
+    assert by["institution"]["prefilled_value"] == "University of Lagos"
+    assert by["current_level"]["prefilled_value"] == "300 Level"
+    assert by["graduation_year"]["prefilled_value"] == "2027"
+    assert by["skills"]["prefilled_value"] == "Python, SQL"
+    assert by["experience"]["prefilled_value"].startswith("Data Intern at Acme Labs")
+    assert by["linkedin_url"]["prefilled_value"] == "https://linkedin.com/in/autofill"
+    # Nothing is invented for information the user never saved.
+    assert by["availability"]["prefilled_value"] == "" and by["availability"]["is_missing"] is True
+    assert by["cgpa"]["prefilled_value"] == ""
+    # Another user cannot read this application's autofill data.
+    other, h2, _ = _user("autofillother")
+    assert other.get(f"/api/v1/applications/{app_id}/form-autofill", headers=h2).status_code == 404
+
+
+def test_form_fields_are_validated_persisted_and_covered_by_approval():
+    c, h, _ = _user("formsave")
+    app_id = c.post(f"/api/v1/applications/from-opportunity/{_opportunity()}", headers=h).json()["id"]
+    bad = c.put(f"/api/v1/applications/{app_id}", headers=h,
+                json={"form_fields": {"email": "not-an-email", "graduation_year": "27"}})
+    assert bad.status_code == 400 and "Email" in bad.json()["detail"]
+    assert c.put(f"/api/v1/applications/{app_id}", headers=h,
+                 json={"form_fields": {"made_up_field": "x"}}).status_code == 400
+
+    saved = c.put(f"/api/v1/applications/{app_id}", headers=h, json={
+        "form_fields": {"full_name": "Ada Obi", "email": "ada@example.com", "cgpa": ""},
+        "cover_letter": "Final letter.", "answers": [{"question": "Q", "answer": "A"}],
+    }).json()
+    assert saved["form_fields"] == {"full_name": "Ada Obi", "email": "ada@example.com"}  # blanks dropped
+    assert c.get(f"/api/v1/applications/{app_id}", headers=h).json()["form_fields"]["full_name"] == "Ada Obi"
+
+    c.post(f"/api/v1/approvals/{app_id}/approve", headers=h,
+           json={"confirmed": True, "content_hash": saved["content_hash"]})
+    edited = c.put(f"/api/v1/applications/{app_id}", headers=h,
+                   json={"form_fields": {"full_name": "Ada Obi", "email": "ada.obi@example.com"}}).json()
+    assert edited["is_approved"] is False                     # editing the form needs re-approval
+    assert edited["content_hash"] != saved["content_hash"]

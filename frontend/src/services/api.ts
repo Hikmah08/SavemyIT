@@ -1,3 +1,5 @@
+import type { FormFieldDefinition } from "../lib/applicationForm";
+
 const API_BASE = (() => {
   const envUrl = process.env.NEXT_PUBLIC_API_URL;
   if (!envUrl) return "http://localhost:8000/api/v1";
@@ -101,6 +103,8 @@ export interface ApplicationRecord {
   cover_letter: string;
   answers: ApplicationAnswer[];
   attached_document_ids: string[];
+  /** The application form's values (field name -> value). */
+  form_fields?: Record<string, string>;
   version: number;
   content_hash?: string | null;
   approved_hash?: string | null;
@@ -114,7 +118,7 @@ export interface ApplicationRecord {
 }
 
 export type ApplicationUpdatePayload = Partial<
-  Pick<ApplicationRecord, "cover_letter" | "answers" | "attached_document_ids" | "status">
+  Pick<ApplicationRecord, "cover_letter" | "answers" | "attached_document_ids" | "status" | "form_fields">
 > & { notes?: string };
 
 export const DOCUMENT_TYPES = [
@@ -158,13 +162,7 @@ export interface MatchResult {
 
 export interface FormPreparationResult {
   completeness_percentage: number;
-  mapped_fields: Array<{
-    field_name: string;
-    field_label: string;
-    prefilled_value: string;
-    source_provenance: string;
-    is_missing: boolean;
-  }>;
+  mapped_fields: FormFieldDefinition[];
 }
 
 export interface ExtractedCVReview {
@@ -501,6 +499,11 @@ export function fetchApplications(): Promise<ApplicationRecord[]> {
 
 export function prepareFormMapping(opportunityId: string): Promise<FormPreparationResult> {
   return requestJson(`/applications/prepare-form/${encodeURIComponent(opportunityId)}`, {}, "Form preparation failed");
+}
+
+/** Proposed form values from the user's saved profile. Nothing is stored until the form is saved. */
+export function fetchApplicationAutofill(appId: string): Promise<FormPreparationResult> {
+  return requestJson(`/applications/${encodeURIComponent(appId)}/form-autofill`, {}, "Could not load your profile details");
 }
 
 export function fetchApplication(appId: string): Promise<ApplicationRecord> {
