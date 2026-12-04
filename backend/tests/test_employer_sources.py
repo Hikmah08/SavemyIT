@@ -1,5 +1,5 @@
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from app.services.employer_sources import (
@@ -108,6 +108,7 @@ def test_canonical_url_drops_tracking_and_fragment():
 
 
 def test_live_chevron_fetch_reads_index_then_official_job_posting():
+    future_deadline = (date.today() + timedelta(days=30)).isoformat()
     index_html = (
         '<a href="/job/lekki/intern/38138/103152674816" data-job-id="103152674816">'
         '<h2>NMA Undergraduate Internship - Jan 2027</h2>'
@@ -115,7 +116,7 @@ def test_live_chevron_fetch_reads_index_then_official_job_posting():
     )
     detail_html = (
         '<script type="application/ld+json">'
-        + __import__("json").dumps(_chevron_posting())
+        + __import__("json").dumps(_chevron_posting(deadline=future_deadline))
         + "</script>"
     )
 
@@ -229,7 +230,7 @@ def test_unverified_external_listings_are_opt_in(monkeypatch):
         "location": "Remote Nigeria",
         "url": "https://jobs.example.test/intern",
         "slug": "remote-undergraduate-internship",
-        "created_at": datetime(2026, 11, 20, tzinfo=timezone.utc).timestamp(),
+        "created_at": (datetime.now(timezone.utc) - timedelta(days=5)).timestamp(),
         "job_types": ["Internship"],
         "remote": True,
     }

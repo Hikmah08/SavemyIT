@@ -134,3 +134,10 @@ test("tags use the shared Badge component", () => {
   assert.doesNotMatch(page, /<span className=\{?[`"][^`"]*text-\[10px\][^`"]*rounded/);
   assert.match(page, /<Badge tone=\{AVAILABILITY_TONES\[status\]/);
 });
+
+test("found opportunities provide Application Studio access and an icon redirect arrow", () => {
+  assert.match(page, /onClick=\{\(\) => void handleCreateApp\(opp\.id\)\}/);
+  assert.match(page, />\s*<Briefcase[^>]*\/>\s*\{creatingAppId === opp\.id \? "Opening…" : "Application Studio"\}/);
+  assert.match(page, /<ArrowUpRight\b/);
+  assert.doesNotMatch(page, />Open official application form<\/a>/);
+});

@@ -20,6 +20,7 @@ import {
   Trash2,
   Navigation,
   ExternalLink,
+  ArrowUpRight,
   Award,
   Sun,
   Moon,
@@ -249,6 +250,7 @@ export default function SavemyITApp() {
   const [docUploadType, setDocUploadType] = useState<string>("cv");
   const [docBusy, setDocBusy] = useState<string | null>(null);
   const [appSaving, setAppSaving] = useState(false);
+  const [creatingAppId, setCreatingAppId] = useState<string | null>(null);
   const [formDefs, setFormDefs] = useState<FormFieldDefinition[] | null>(null);
   const [formDefsError, setFormDefsError] = useState<string | null>(null);
   const [approvalPending, setApprovalPending] = useState<string | null>(null);
@@ -635,6 +637,8 @@ export default function SavemyITApp() {
   };
 
   const handleCreateApp = async (oppId: string) => {
+    if (creatingAppId) return;
+    setCreatingAppId(oppId);
     try {
       const newApp = await createApplicationFromOpportunity(oppId);
       setApplications((prev) => [newApp, ...prev.filter((a) => a.id !== newApp.id)]);
@@ -643,6 +647,8 @@ export default function SavemyITApp() {
       showToast("Application draft ready. Replace the bracketed placeholders with your own details.");
     } catch (err: unknown) {
       showToast(getErrorMessage(err, "Could not create an application draft."), "error");
+    } finally {
+      setCreatingAppId(null);
     }
   };
 
@@ -1469,7 +1475,7 @@ export default function SavemyITApp() {
 
             <button
               onClick={() => setActiveTab("opportunities")}
-              aria-current={activeTab === "opportunities" ? "page" : undefined}
+              aria-current={activeTab === "opportunities" || activeTab === "opportunity-detail" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === "opportunities" || activeTab === "opportunity-detail" ? "bg-accent text-on-accent" : "text-on-accent/75 hover:bg-sidebar-hover hover:text-on-accent"
               }`}
@@ -1502,7 +1508,7 @@ export default function SavemyITApp() {
 
             <button
               onClick={() => setActiveTab("applications")}
-              aria-current={activeTab === "applications" ? "page" : undefined}
+              aria-current={activeTab === "applications" || activeTab === "application-studio" ? "page" : undefined}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === "applications" || activeTab === "application-studio" ? "bg-accent text-on-accent" : "text-on-accent/75 hover:bg-sidebar-hover hover:text-on-accent"
               }`}
@@ -2166,21 +2172,54 @@ export default function SavemyITApp() {
 
                       <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-ui-border">
                         <span className="text-xs font-medium text-muted">{opp.compensation || "Compensation not stated"}</span>
-                        {status.startsWith("evergreen_") ? (
-                          <a href={opp.url} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center text-xs bg-sidebar hover:bg-sidebar-hover text-on-accent px-4 py-2 rounded-lg font-semibold transition">{status === "evergreen_portal" ? "Open careers portal" : opp.url.includes("forms.office.com") ? "Open official application form" : "Open programme details"}</a>
-                        ) : status === "closed" ? (
-                          <span className="text-xs text-muted">Applications closed</span>
-                        ) : status === "unverified" ? (
-                          <a href={opp.discovery_metadata?.original_post_url || opp.url} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center text-xs bg-sidebar hover:bg-sidebar-hover text-on-accent px-4 py-2 rounded-lg font-semibold transition">Review original listing</a>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleSelectOpportunity(opp)}
-                            className="inline-flex min-h-10 items-center text-xs bg-sidebar hover:bg-sidebar-hover text-on-accent px-4 py-2 rounded-lg font-semibold transition"
-                          >
-                            Inspect &amp; Prepare
-                          </button>
-                        )}
+                        {(() => {
+                          const externalUrl = status.startsWith("evergreen_")
+                            ? opp.url
+                            : (opp.discovery_metadata?.original_post_url || opp.url);
+                          const externalLabel = status === "evergreen_portal"
+                            ? "Open careers portal"
+                            : opp.url.includes("forms.office.com")
+                              ? "Open official application form"
+                              : status === "unverified"
+                                ? "Review original listing"
+                                : "Open original listing";
+                          return (
+                            <div className="flex flex-wrap items-center gap-2">
+                              {status === "closed" ? (
+                                <span className="text-xs text-muted">Applications closed</span>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSelectOpportunity(opp)}
+                                    className="inline-flex min-h-10 items-center justify-center rounded-lg border border-ui-border px-3 py-2 text-xs font-semibold text-foreground hover:bg-surface-inset hover:border-accent/50 transition"
+                                  >
+                                    Inspect
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCreateApp(opp.id)}
+                                    disabled={creatingAppId === opp.id}
+                                    className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-sidebar hover:bg-sidebar-hover disabled:opacity-60 text-on-accent px-3.5 py-2 text-xs font-semibold transition"
+                                  >
+                                    <Briefcase size={13} aria-hidden="true" />
+                                    {creatingAppId === opp.id ? "Opening…" : "Application Studio"}
+                                  </button>
+                                </>
+                              )}
+                              <a
+                                href={externalUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={externalLabel}
+                                title={externalLabel}
+                                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-ui-border text-muted hover:text-accent-text hover:border-accent/60 hover:bg-surface-inset transition"
+                              >
+                                <ArrowUpRight size={17} aria-hidden="true" />
+                              </a>
+                            </div>
+                          );
+                        })()}
                       </div>
                     </article>
                     );
@@ -2255,9 +2294,26 @@ export default function SavemyITApp() {
                     </div>
                   </div>
 
-                  <div className="pt-2 flex gap-3">
-                    <button onClick={() => handleCreateApp(selectedOpp.id)} className="bg-accent hover:bg-accent-hover text-on-accent px-5 py-2.5 rounded-lg text-sm font-semibold transition shadow-sm">Prepare Tailored Application &amp; Cover Letter</button>
-                    <a href={selectedOpp.url} target="_blank" rel="noreferrer" className="border border-ui-border text-xs px-4 py-2.5 rounded-lg font-semibold flex items-center gap-1.5 hover:bg-surface-inset transition">View Original Listing <ExternalLink size={13} /></a>
+                  <div className="pt-2 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => void handleCreateApp(selectedOpp.id)}
+                      disabled={creatingAppId === selectedOpp.id}
+                      className="inline-flex min-h-10 items-center gap-2 bg-accent hover:bg-accent-hover disabled:opacity-60 text-on-accent px-5 py-2.5 rounded-lg text-sm font-semibold transition shadow-sm"
+                    >
+                      <Briefcase size={15} aria-hidden="true" />
+                      {creatingAppId === selectedOpp.id ? "Opening Application Studio…" : "Open in Application Studio"}
+                    </button>
+                    <a
+                      href={selectedOpp.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="Open original listing"
+                      title="Open original listing"
+                      className="inline-flex h-10 w-10 shrink-0 items-center justify-center border border-ui-border rounded-lg text-muted hover:text-accent-text hover:border-accent/60 hover:bg-surface-inset transition"
+                    >
+                      <ArrowUpRight size={17} aria-hidden="true" />
+                    </a>
                   </div>
                 </div>
 

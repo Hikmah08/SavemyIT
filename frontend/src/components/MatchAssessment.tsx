@@ -61,7 +61,7 @@ export default function MatchAssessment({ match, loading, onAddSkill }: MatchAss
         <div className="text-xs text-muted bg-surface-inset p-3 rounded-lg border border-ui-border leading-relaxed">{match.explanation}</div>
       )}
 
-      {match.skills_match.length > 0 && (
+      {match.skills_match?.length ? (
         <div>
           <p className="text-xs font-semibold mb-1.5">Matching skills</p>
           <div className="flex flex-wrap gap-1">
@@ -70,9 +70,9 @@ export default function MatchAssessment({ match, loading, onAddSkill }: MatchAss
             ))}
           </div>
         </div>
-      )}
+      ) : null}
 
-      {match.missing_skills.length > 0 && (
+      {match.missing_skills?.length ? (
         <div>
           <p className="text-xs font-semibold text-danger mb-1.5">Skills listed by the source but not in your profile</p>
           <div className="flex flex-wrap gap-1.5">
@@ -82,7 +82,7 @@ export default function MatchAssessment({ match, loading, onAddSkill }: MatchAss
           </div>
           <p className="text-[11px] text-muted mt-1.5">Only add a skill you genuinely have. It is saved as self-reported.</p>
         </div>
-      )}
+      ) : null}
 
       {match.warnings?.length ? (
         <ul className="text-[11px] text-warning bg-warning-soft rounded-lg p-2.5 space-y-1">
