@@ -42,7 +42,7 @@ test("opportunities expose source provenance, status and honest feed states", ()
   assert.match(page, /role="status"/);
   assert.match(page, /role="alert"/);
   assert.match(page, /does not substitute demo records/);
-  assert.match(page, /useState\("verified"\)/);
+  assert.match(page, /useState\("all"\)/);
   assert.match(page, /const needsUnverified = availabilityFilter === "all" \|\| availabilityFilter === "unverified"/);
   assert.match(page, /include_unverified: needsUnverified/);
   assert.match(page, /Review original listing/);

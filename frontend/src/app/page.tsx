@@ -242,7 +242,7 @@ export default function SavemyITApp() {
   const [searchLoading, setSearchLoading] = useState<boolean>(false);
   const [opportunitiesLoading, setOpportunitiesLoading] = useState<boolean>(true);
   const [opportunityError, setOpportunityError] = useState<string | null>(null);
-  const [availabilityFilter, setAvailabilityFilter] = useState("verified");
+  const [availabilityFilter, setAvailabilityFilter] = useState("all");
   const [lastSearchTime, setLastSearchTime] = useState<string>("");
 
   // Extracted CV state
@@ -319,7 +319,7 @@ export default function SavemyITApp() {
     try {
       const [profData, oppsData, appsData, docsData, skillsData, socialData] = await Promise.all([
         fetchProfile().catch(() => null),
-        fetchOpportunities({ include_live: true, undergraduate_only: true, include_unverified: false }).catch(() => null),
+        fetchOpportunities({ include_live: true, undergraduate_only: true, include_unverified: true }).catch(() => null),
         fetchApplications().catch(() => []),
         fetchUserDocuments().catch(() => []),
         fetchSkills().catch(() => []),
@@ -413,7 +413,7 @@ export default function SavemyITApp() {
   const handleSearchOpportunities = () => runOpportunitySearch(true);
   const filtersActive = Boolean(
     searchQuery.trim() || searchLocation || selectedDiscipline !== "All Disciplines" ||
-    availabilityFilter !== "verified" || !undergraduateOnly
+    availabilityFilter !== "all" || !undergraduateOnly
   );
 
   // Apply filters as soon as they change (typing is debounced). The first run is
@@ -441,7 +441,7 @@ export default function SavemyITApp() {
     setSelectedRegion("");
     setSelectedCity("");
     setSelectedDiscipline("All Disciplines");
-    setAvailabilityFilter("verified");
+    setAvailabilityFilter("all");
     setUndergraduateOnly(true);
     setOpportunityError(null);
   };

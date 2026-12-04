@@ -15,7 +15,7 @@ os.environ["DATA_DIR"] = _TEST_DATA_DIR
 os.environ["UPLOADS_DIR"] = os.path.join(_TEST_DATA_DIR, "uploads")
 os.makedirs(os.environ["UPLOADS_DIR"], exist_ok=True)
 # Real provider credentials must never be used by the automated suite.
-for _name in ("BRAVE_SEARCH_API_KEY", "SMTP_PASSWORD", "S3_SECRET_ACCESS_KEY"):
+for _name in ("BRAVE_SEARCH_API_KEY", "JSEARCH_API_KEY", "RAPIDAPI_KEY", "SERPER_API_KEY", "TAVILY_API_KEY", "SMTP_PASSWORD", "S3_SECRET_ACCESS_KEY"):
     os.environ.pop(_name, None)
 
 backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))

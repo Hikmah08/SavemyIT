@@ -343,8 +343,12 @@ def test_one_source_outage_does_not_hide_other_sources(monkeypatch):
         rec["source"] = "Shell Nigeria Official Careers"
         return [rec]
 
+    async def no_nigeria():
+        return []
+
     monkeypatch.setattr(opportunity_discovery, "fetch_chevron_listings", chevron_down)
     monkeypatch.setattr(opportunity_discovery, "fetch_evergreen_employer_pages", evergreen)
+    monkeypatch.setattr(opportunity_discovery, "_load_nigeria_free_sources", no_nigeria)
     res = _client().get("/api/v1/opportunities?strict_recency=false")
     assert res.status_code == 200
     assert [o["id"] for o in res.json()] == ["shell_ng_siwes"]
@@ -360,8 +364,12 @@ def test_live_sources_are_cached_and_refreshed_once_under_load(monkeypatch):
     async def evergreen(client):
         return []
 
+    async def no_nigeria():
+        return []
+
     monkeypatch.setattr(opportunity_discovery, "fetch_chevron_listings", chevron)
     monkeypatch.setattr(opportunity_discovery, "fetch_evergreen_employer_pages", evergreen)
+    monkeypatch.setattr(opportunity_discovery, "_load_nigeria_free_sources", no_nigeria)
     c = _client()
     for _ in range(3):
         assert c.get("/api/v1/opportunities").status_code == 200
@@ -377,8 +385,12 @@ def test_cached_listing_is_reported_closed_once_its_deadline_passes(monkeypatch)
     async def evergreen(client):
         return []
 
+    async def no_nigeria():
+        return []
+
     monkeypatch.setattr(opportunity_discovery, "fetch_chevron_listings", chevron)
     monkeypatch.setattr(opportunity_discovery, "fetch_evergreen_employer_pages", evergreen)
+    monkeypatch.setattr(opportunity_discovery, "_load_nigeria_free_sources", no_nigeria)
     c = _client()
     assert c.get("/api/v1/opportunities").json() == []
     closed = c.get("/api/v1/opportunities?include_closed=true").json()
@@ -590,8 +602,12 @@ def _finder_sources(monkeypatch, extra_unverified: int = 0):
                     "source": "Shell Nigeria Official Careers", "publication_date": None})
         return [rec]
 
+    async def no_nigeria():
+        return []
+
     monkeypatch.setattr(opportunity_discovery, "fetch_chevron_listings", chevron)
     monkeypatch.setattr(opportunity_discovery, "fetch_evergreen_employer_pages", evergreen)
+    monkeypatch.setattr(opportunity_discovery, "_load_nigeria_free_sources", no_nigeria)
 
 
 @pytest.mark.parametrize("location, expected", [
@@ -646,8 +662,12 @@ def _portal_and_vacancy_sources(monkeypatch):
         portal.update({"category": "Career portal", "location": "Nigeria", "publication_date": None})
         return [portal]
 
+    async def no_nigeria():
+        return []
+
     monkeypatch.setattr(opportunity_discovery, "fetch_chevron_listings", chevron)
     monkeypatch.setattr(opportunity_discovery, "fetch_evergreen_employer_pages", evergreen)
+    monkeypatch.setattr(opportunity_discovery, "_load_nigeria_free_sources", no_nigeria)
 
 
 def test_multi_word_search_matches_words_in_any_order(monkeypatch):
@@ -680,8 +700,12 @@ def test_job_board_remote_posts_and_boilerplate_do_not_bypass_filters(monkeypatc
             "location": "Berlin", "remote": True, "created_at": int(time.time()),
         }]
 
+    async def no_nigeria():
+        return []
+
     monkeypatch.setattr(opportunity_discovery, "fetch_chevron_listings", none)
     monkeypatch.setattr(opportunity_discovery, "fetch_evergreen_employer_pages", lambda client: none(client))
+    monkeypatch.setattr(opportunity_discovery, "_load_nigeria_free_sources", no_nigeria)
     monkeypatch.setattr(opportunity_discovery, "_load_arbeitnow_items", arbeitnow)
     c = _client()
     get = lambda **p: [o["id"] for o in c.get("/api/v1/opportunities", params={"include_unverified": "true", **p}).json()]
@@ -707,8 +731,12 @@ def test_job_board_internship_detection_and_html_descriptions(monkeypatch):
                  "&lt;p&gt;&lt;strong&gt;Join us&lt;/strong&gt;&amp;nbsp;in Lagos.&lt;/p&gt;"),
         ]
 
+    async def no_nigeria():
+        return []
+
     monkeypatch.setattr(opportunity_discovery, "fetch_chevron_listings", none)
     monkeypatch.setattr(opportunity_discovery, "fetch_evergreen_employer_pages", lambda client: none(client))
+    monkeypatch.setattr(opportunity_discovery, "_load_nigeria_free_sources", no_nigeria)
     monkeypatch.setattr(opportunity_discovery, "_load_arbeitnow_items", arbeitnow)
     res = _client().get("/api/v1/opportunities", params={"include_unverified": "true"}).json()
     assert [o["id"] for o in res] == ["arb_intern"]          # "international/internal" is not an internship

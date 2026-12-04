@@ -20,6 +20,18 @@ PUBLIC_OPPORTUNITY_SOURCES = (
     "Seplat Energy Official Careers",
     "MTN Nigeria Official Careers",
     "Microsoft Official Careers",
+    "Moniepoint Official Careers",
+    "MyJobMag",
+    "HotNigerianJobs",
+    "Opportunities For Africans",
+    "OpportunityDesk",
+    "Jobicy",
+    "Remotive",
+    "JSearch (Google Jobs)",
+    "Serper (Social & Web)",
+    "Serper (LinkedIn)",
+    "Serper (X / Twitter)",
+    "Tavily Web & Social",
 )
 
 ALLOWED_SKILL_PROVENANCE = {"self_reported", "evidence_uploaded", "pending_confirmation", "rejected"}

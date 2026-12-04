@@ -19,6 +19,15 @@ from app.services.employer_sources import (
     fetch_chevron_listings,
     fetch_evergreen_employer_pages,
 )
+from app.services.nigeria_discovery import (
+    clear_nigeria_api_cache,
+    fetch_jsearch_listings,
+    fetch_nigeria_ats_listings,
+    fetch_nigeria_rss_listings,
+    fetch_remote_board_listings,
+    fetch_serper_listings,
+    fetch_tavily_listings,
+)
 
 logger = logging.getLogger("savemyit.opportunity_discovery")
 
@@ -59,6 +68,7 @@ _source_locks: dict[tuple[int, str], asyncio.Lock] = {}
 def clear_source_cache() -> None:
     _source_cache.clear()
     _source_locks.clear()
+    clear_nigeria_api_cache()
 
 
 async def _cached(name: str, loader: Callable[[], Awaitable[Any]]) -> Any:
@@ -93,6 +103,48 @@ async def _load_employer_records() -> list[dict[str, Any]]:
                 records.extend(await load())
             except Exception as exc:  # adapters already degrade; this is a last guard per source
                 logger.warning("Opportunity source %s unavailable: %s", name, type(exc).__name__)
+    return records
+
+
+async def _load_nigeria_free_sources() -> list[dict[str, Any]]:
+    """Load zero-key Nigerian RSS boards, public ATS feeds, and remote internship APIs."""
+    records: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(
+        timeout=SOURCE_TIMEOUT,
+        follow_redirects=True,
+        headers={"User-Agent": "SavemyIT/1.1 (+https://savemyit.vercel.app)"},
+    ) as client:
+        batches = await asyncio.gather(
+            fetch_nigeria_ats_listings(client),
+            fetch_nigeria_rss_listings(client),
+            fetch_remote_board_listings(client),
+            return_exceptions=True,
+        )
+        for batch in batches:
+            if isinstance(batch, list):
+                records.extend(batch)
+    return records
+
+
+async def _load_nigeria_search_apis(query: str | None = None) -> list[dict[str, Any]]:
+    """Load optional high-coverage web & social APIs (JSearch, Serper, Tavily) when keyed."""
+    has_any = any(
+        os.getenv(k)
+        for k in ("JSEARCH_API_KEY", "RAPIDAPI_KEY", "SERPER_API_KEY", "TAVILY_API_KEY")
+    )
+    if not has_any:
+        return []
+    records: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(timeout=SOURCE_TIMEOUT, follow_redirects=True) as client:
+        batches = await asyncio.gather(
+            fetch_jsearch_listings(client, query=query),
+            fetch_serper_listings(client, query=query),
+            fetch_tavily_listings(client, query=query),
+            return_exceptions=True,
+        )
+        for batch in batches:
+            if isinstance(batch, list):
+                records.extend(batch)
     return records
 
 
@@ -192,15 +244,29 @@ class OpportunityDiscoveryService:
 
         if limit > 0:
             employer_records = await _cached("employer", _load_employer_records) or []
+            nigeria_free = await _cached("nigeria_free", _load_nigeria_free_sources) or []
+            nigeria_search = await _load_nigeria_search_apis(query=query) if include_unverified else []
             arbeitnow_items = await _cached("arbeitnow", _load_arbeitnow_items) if include_unverified else None
+            candidate_records = [
+                *employer_records,
+                *(r for r in nigeria_free if include_unverified or r.get("verified")),
+                *nigeria_search,
+            ]
             today_iso = now_lagos.date().isoformat()
-            for cached_record in employer_records:
+            for cached_record in candidate_records:
                 employer_record = _with_current_availability(cached_record, today_iso)
                 metadata = employer_record.get("discovery_metadata") or {}
                 availability = metadata.get("availability_status", "unverified")
                 if availability == "closed" and not include_closed:
                     continue
                 if strict_recency and not employer_record.get("publication_date") and not availability.startswith("evergreen_"):
+                    continue
+                if (
+                    strict_recency
+                    and employer_record.get("publication_date")
+                    and datetime.strptime(employer_record["publication_date"][:10], "%Y-%m-%d").replace(tzinfo=LAGOS_TZ)
+                    < four_month_cutoff
+                ):
                     continue
                 searchable = " ".join(
                     str(employer_record.get(field) or "")
@@ -382,11 +448,17 @@ class OpportunityDiscoveryService:
         else:  # default: newest first
             results.sort(key=lambda x: x.get("publication_date") or "1970-01-01", reverse=True)
 
-        # Verified employer records always come first and are never pushed out of the
-        # result window by the (much larger) unverified job-board feed.
+        # Verified employer records always come first, followed by Nigerian-focused
+        # boards/social/web discovery results, then global remote boards.
         verified = [r for r in results if r.get("verified")]
         unverified = [r for r in results if not r.get("verified")]
-        results = verified + unverified
+        nigeria_unverified = [
+            r for r in unverified
+            if "nigeria" in str(r.get("country") or "").lower()
+            or "nigeria" in str(r.get("location") or "").lower()
+        ]
+        global_unverified = [r for r in unverified if r not in nigeria_unverified]
+        results = verified + nigeria_unverified + global_unverified
         window = max(limit, len(verified))
         logger.info(f"Discovery complete: returning {min(len(results), window)} opportunities")
         return results[:window]
